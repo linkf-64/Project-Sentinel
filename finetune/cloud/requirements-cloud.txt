@@ -1,0 +1,20 @@
+# Pinned dependencies for the cloud box (NVIDIA GPU, Linux, Python 3.10 to 3.14).
+# Checked against PyPI on 2026-11-19. unsloth 2026.11.6 needs torch<2.15, transformers<=5.17.0, trl<=1.15.0, datasets<5.
+# Install with:  pip install -r finetune/cloud/requirements-cloud.txt
+# Tip: after the first good install, run `pip freeze > finetune/cloud/freeze.txt` to lock the transitive packages too.
+torch==2.14.1
+torchvision==0.29.2
+unsloth==2026.11.6
+unsloth_zoo==2026.11.6
+transformers==5.17.0
+trl==1.15.0
+peft==0.21.3
+accelerate==1.16.0
+bitsandbytes==0.50.2
+datasets==4.8.5
+safetensors==0.8.0
+sentencepiece==0.2.3
+gguf==0.19.0
+# used by the Sentinel modules that finetune/ imports (schema.py reads the tool schemas)
+numpy==2.5.5
+pyyaml==6.0.3

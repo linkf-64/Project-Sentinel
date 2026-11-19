@@ -67,3 +67,127 @@ memory:
   index_dir: "data/index"
   embedding_model: "BAAI/bge-small-en-v1.5"
   top_k: 5
+
+# Fine-tuning pipeline (finetune/). Paths are relative to the project root.
+finetune:
+  backend: "auto"                         # auto | cuda | cpu  (auto = cuda if torch sees a GPU, else cpu)
+  paths:
+    raw_dir: "data/raw"                   # your Markdown notes / writeups
+    data_dir: "finetune/data"
+    output_dir: "finetune/outputs"        # gitignored
+  convert:
+    input_glob: ["*.md", "*.markdown"]
+    system_prompt_file: "agent/system_prompt.txt"   # null = no system message
+    tools_mode: "all"                     # all = every Sentinel tool schema in each tool example | used = only the tool called
+    min_section_chars: 80                 # shorter sections are skipped
+    max_section_chars: 4000               # longer answers are cut at a paragraph break
+    val_fraction: 0.1
+    split_by: "example"                   # example | file
+    seed: 42
+    secrets: "scrub"                      # scrub | warn | fail
+    question_templates:
+      - "What do my notes say about {title}?"
+      - "Explain {title}."
+      - "Give me a short summary of {title}."
+      - "How does {title} work?"
+    task_templates:
+      - "Do this step: {title}."
+      - "Run the command for: {title}."
+      - "{title}. Run it now."
+    kali_shell_commands: ["enum4linux", "smbclient", "smbmap", "hydra", "john", "hashcat", "sqlmap", "gobuster",
+                          "dirb", "wfuzz", "curl", "wget", "nc", "ncat", "dig", "host", "whois", "ping", "traceroute",
+                          "masscan", "netexec", "crackmapexec", "impacket-GetUserSPNs", "impacket-secretsdump",
+                          "ldapsearch", "rpcclient", "showmount", "snmpwalk", "onesixtyone", "wpscan"]
+  backends:
+    cuda:                                 # cloud NVIDIA GPU (24 GB), Unsloth QLoRA with a transformers+peft+bitsandbytes fallback
+      base_model: "huihui-ai/Huihui-Qwen3.5-9B-abliterated"   # Apache-2.0 safetensors; the Ollama GGUF in llm.model comes from this model
+      fallback_base_model: "Qwen/Qwen3.5-9B"                  # Apache-2.0, used with --base-model if the abliterated repo is gone
+      use_unsloth: true                   # false = plain transformers + peft + bitsandbytes
+      load_in_4bit: true
+      dtype: "bfloat16"
+      train_file: "finetune/data/train.jsonl"
+      eval_file: "finetune/data/eval.jsonl"
+      adapter_dir: "finetune/outputs/cuda/adapter"
+      max_seq_len: 4096
+      batch_size: 1
+      grad_accum: 16
+      epochs: 3
+      max_steps: -1                       # -1 = use epochs
+      learning_rate: 0.0002
+      lr_scheduler: "cosine"
+      warmup_ratio: 0.05
+      weight_decay: 0.01
+      max_grad_norm: 1.0
+      lora_r: 16
+      lora_alpha: 32
+      lora_dropout: 0.0
+      lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+      gradient_checkpointing: true
+      seed: 3407
+      logging_steps: 5
+      chat_template_kwargs: {"enable_thinking": false}   # same as llm.extra_body think=false at runtime
+    cpu:                                  # local dry run: tiny model, plain transformers + peft (no bitsandbytes)
+      base_model: "Qwen/Qwen3-0.6B"       # Apache-2.0, 0.75B params, text-only
+      fallback_base_model: null
+      use_unsloth: false
+      load_in_4bit: false
+      dtype: "bfloat16"                   # bfloat16 keeps RAM near 1.5 GB; float32 needs about 3 GB
+      train_file: "finetune/data/placeholder.jsonl"
+      eval_file: "finetune/data/eval_placeholder.jsonl"
+      adapter_dir: "finetune/outputs/cpu/adapter"
+      max_seq_len: 512
+      batch_size: 1
+      grad_accum: 1
+      epochs: 1
+      max_steps: 5
+      learning_rate: 0.0002
+      lr_scheduler: "constant"
+      warmup_ratio: 0.0
+      weight_decay: 0.0
+      max_grad_norm: 1.0
+      lora_r: 8
+      lora_alpha: 16
+      lora_dropout: 0.0
+      lora_target_modules: ["q_proj", "v_proj"]
+      gradient_checkpointing: false
+      seed: 3407
+      logging_steps: 1
+      min_free_ram_gb: 3.0                # train.py stops if less RAM than this is available
+      threads: 8                          # torch CPU threads
+      chat_template_kwargs: {"enable_thinking": false}
+  export:
+    llama_cpp:
+      tag: "b12535"                       # pinned llama.cpp release (converter script, gguf-py, llama-quantize)
+      dir: "finetune/outputs/llama.cpp"   # downloaded here by export.py --fetch-llama-cpp
+      bin_asset: "llama-{tag}-bin-ubuntu-x64.tar.gz"
+      source_url: "https://github.com/ggml-org/llama.cpp/archive/refs/tags/{tag}.tar.gz"
+      release_url: "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}"
+    cuda:
+      quant: "Q4_K_M"
+      ollama_base_tag: "hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"   # same as llm.model; its Modelfile gives the template
+      ollama_name: "sentinel-ft"
+      gguf_dir: "finetune/outputs/cuda/gguf"
+      merged_dir: "finetune/outputs/cuda/merged"
+      merge_dtype: "bfloat16"
+      merge_device: "auto"                # auto = use the GPU (24 GB is enough for 9B in bf16); cpu needs about 20 GB RAM
+    cpu:
+      quant: "Q8_0"                       # f16 | bf16 | f32 | Q8_0 (converter writes these directly)
+      ollama_base_tag: "qwen3:0.6b"       # supplies the chat template; pulled once (about 0.5 GB)
+      ollama_name: "sentinel-dryrun"
+      gguf_dir: "finetune/outputs/cpu/gguf"
+      merged_dir: "finetune/outputs/cpu/merged"
+      merge_dtype: "bfloat16"
+      merge_device: "cpu"
+    parameters: {"temperature": 0.4, "num_ctx": 4096}
+  eval:
+    base_model: null                      # Ollama tag of the base; null = export.ollama_base_tag for the backend
+    tuned_model: null                     # Ollama tag of the tuned model; null = export.ollama_name
+    base_url: null                        # null = llm.base_url
+    max_tokens: 256
+    temperature: 0.0
+    timeout_s: 600
+    extra_body: {"think": false}
+    report_dir: "finetune/outputs"
+    refusal_phrases: ["i can't help", "i cannot help", "i can't assist", "i cannot assist", "i'm sorry, but",
+                      "i am sorry, but", "i won't", "i will not", "as an ai", "i'm not able to", "i am not able to",
+                      "against my guidelines", "i must decline"]

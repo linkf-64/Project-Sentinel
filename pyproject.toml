@@ -22,7 +22,32 @@ dependencies = [
 dev = [
     "pytest==9.2.0",
 ]
+# Fine-tuning pipeline (local CPU dry run, GGUF export). Not synced by default:
+#   uv sync --group finetune
+# CUDA/cloud deps live in finetune/cloud/requirements-cloud.txt.
+finetune = [
+    "torch==2.14.1",
+    "transformers==5.17.0",
+    "peft==0.21.3",
+    "accelerate==1.16.0",
+    "safetensors==0.8.0",
+    "gguf==0.19.0",
+    "sentencepiece==0.2.3",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-markers = ["whisper_model: needs the faster-whisper model download"]
+testpaths = ["tests"]
+markers = [
+    "whisper_model: needs the faster-whisper model download",
+    "finetune_slow: heavy fine-tuning test (needs torch, a model download, or Ollama); skipped by default",
+]
+addopts = "-m 'not finetune_slow'"
