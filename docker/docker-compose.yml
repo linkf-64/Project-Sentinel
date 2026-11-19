@@ -1,0 +1,79 @@
+# Sentinel practice lab. Usage: see docs/lab.md
+name: sentinel
+
+networks:
+  sentinel-lab:
+    name: sentinel-lab
+    driver: bridge
+    internal: true            # no internet, not reachable from the LAN
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+
+services:
+  kali:
+    build: ./kali
+    image: sentinel-kali:latest
+    container_name: sentinel-kali
+    hostname: sentinel-kali
+    restart: "no"
+    init: true
+    mem_limit: 2g
+    networks:
+      sentinel-lab:
+        ipv4_address: 172.30.0.5
+    extra_hosts:
+      - "juice.lab.local:172.30.0.10"
+      - "dvwa.lab.local:172.30.0.11"
+      - "msf2.lab.local:172.30.0.12"
+
+  juice:
+    image: bkimminich/juice-shop
+    container_name: sentinel-juice
+    profiles: ["juice", "all"]
+    restart: "no"
+    mem_limit: 1g
+    networks:
+      sentinel-lab:
+        ipv4_address: 172.30.0.10
+
+  dvwa:
+    image: ghcr.io/digininja/dvwa:latest   # official, maintained by the DVWA author
+    container_name: sentinel-dvwa
+    profiles: ["dvwa", "all"]
+    restart: "no"
+    mem_limit: 512m
+    depends_on: [dvwa-db]
+    environment:
+      DB_SERVER: dvwa-db
+    networks:
+      sentinel-lab:
+        ipv4_address: 172.30.0.11
+
+  msf2:
+    image: tleemcjr/metasploitable2
+    container_name: sentinel-msf2
+    profiles: ["msf2", "all"]
+    restart: "no"
+    mem_limit: 1g
+    stdin_open: true
+    tty: true
+    networks:
+      sentinel-lab:
+        ipv4_address: 172.30.0.12
+
+  dvwa-db:                      # backing database for DVWA (starts with the dvwa profile)
+    image: mariadb:10
+    container_name: sentinel-dvwa-db
+    profiles: ["dvwa", "all"]
+    restart: "no"
+    mem_limit: 512m
+    environment:
+      MYSQL_ROOT_PASSWORD: dvwa
+      MYSQL_DATABASE: dvwa
+      MYSQL_USER: dvwa
+      MYSQL_PASSWORD: p@ssw0rd
+    networks:
+      sentinel-lab:
+        ipv4_address: 172.30.0.13

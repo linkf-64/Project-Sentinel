@@ -1,0 +1,7 @@
+engagement: "home-lab"
+authorized_targets:
+  cidrs: ["172.30.0.0/24"]        # docker lab network (docker/docker-compose.yml)
+  domains: ["juice.lab.local", "dvwa.lab.local", "msf2.lab.local"]
+excluded: ["172.30.0.1"]          # docker bridge gateway = the host
+active_scanning: true
+require_confirmation_for: ["destructive", "out_of_scope", "exploit"]

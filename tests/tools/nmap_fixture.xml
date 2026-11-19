@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<nmaprun scanner="nmap"><host><status state="up"/><address addr="172.30.0.11" addrtype="ipv4"/>
+<hostnames><hostname name="juice.lab.local" type="PTR"/></hostnames>
+<ports>
+<port protocol="tcp" portid="80"><state state="open"/><service name="http" product="Apache httpd" version="2.4.7"/></port>
+<port protocol="tcp" portid="3306"><state state="open"/><service name="mysql" product="MySQL" version=""/></port>
+<port protocol="tcp" portid="22"><state state="closed"/><service name="ssh"/></port>
+</ports></host>
+<host><status state="down"/><address addr="172.30.0.12" addrtype="ipv4"/></host></nmaprun>

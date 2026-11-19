@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+logs/*
+!logs/.gitkeep
+data/index/
+data/*.sqlite3
+models/
+*.gguf
+*.onnx
+finetune/outputs/
+reports/

@@ -1,0 +1,312 @@
+"""OpenAI-compatible streaming LLM client (Ollama, llama-server, vLLM, cloud).
+
+Yields normalized deltas: {"content": str} ... then optionally
+{"tool_calls": [{"id", "name", "arguments": dict}]}.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
+_MARKERS = ("<tool_call>", "```", "{")
+
+
+class ThinkStripper:
+    """Streaming filter removing <think>...</think> blocks (tags may split across chunks)."""
+
+    def __init__(self) -> None:
+        self.buf = ""
+        self.inside = False
+
+    def feed(self, text: str) -> str:
+        self.buf += text
+        out = []
+        while True:
+            if self.inside:
+                i = self.buf.find(THINK_CLOSE)
+                if i < 0:
+                    keep = _partial_suffix(self.buf, THINK_CLOSE)
+                    self.buf = self.buf[len(self.buf) - keep:] if keep else ""
+                    break
+                self.buf = self.buf[i + len(THINK_CLOSE):].lstrip("\n")
+                self.inside = False
+            else:
+                i = self.buf.find(THINK_OPEN)
+                if i < 0:
+                    keep = _partial_suffix(self.buf, THINK_OPEN)
+                    out.append(self.buf[: len(self.buf) - keep])
+                    self.buf = self.buf[len(self.buf) - keep:]
+                    break
+                out.append(self.buf[:i])
+                self.buf = self.buf[i + len(THINK_OPEN):]
+                self.inside = True
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest = "" if self.inside else self.buf
+        self.buf = ""
+        return rest
+
+
+def _partial_suffix(s: str, token: str) -> int:
+    """Length of longest suffix of s that is a proper prefix of token."""
+    for n in range(min(len(token) - 1, len(s)), 0, -1):
+        if s.endswith(token[:n]):
+            return n
+    return 0
+
+
+def strip_think(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S)
+    return re.sub(r"^.*?</think>\s*", "", text, flags=re.S) if "</think>" in text else text
+
+
+# ---------------------------------------------------------------- JSON fallback
+
+def _coerce_call(obj: Any) -> dict | None:
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("function"), dict):  # OpenAI-ish nesting
+        obj = obj["function"]
+    name = obj.get("tool") or obj.get("name") or obj.get("tool_name")
+    if not isinstance(name, str) or not name:
+        return None
+    args = obj.get("arguments", obj.get("parameters", obj.get("args", {})))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return {"id": _cid(), "name": name, "arguments": {"_raw": args}}
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        args = {"_raw": args}
+    return {"id": _cid(), "name": name, "arguments": args}
+
+
+def _cid() -> str:
+    return "call_" + uuid.uuid4().hex[:12]
+
+
+def _json_objects(text: str) -> Iterator[Any]:
+    dec = json.JSONDecoder()
+    i = 0
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            return
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except json.JSONDecodeError:
+            i += 1
+            continue
+        yield obj
+        i = end
+
+
+def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
+    """Extract tool calls from text. Returns (remaining_text, calls).
+
+    Handles <tool_call>{...}</tool_call>, ```json fenced blocks and bare
+    {"tool": ..., "arguments": {...}} objects.
+    """
+    calls: list[dict] = []
+    spans: list[tuple[int, int]] = []
+
+    for m in re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S):
+        found = False
+        for obj in _json_objects(m.group(1)):
+            c = _coerce_call(obj)
+            if c:
+                calls.append(c)
+                found = True
+        if found:
+            spans.append(m.span())
+    for m in re.finditer(r"```(?:json|tool_call)?\s*\n?(.*?)```", text, re.S):
+        if any(s <= m.start() < e for s, e in spans):
+            continue
+        found = False
+        for obj in _json_objects(m.group(1)):
+            c = _coerce_call(obj)
+            if c:
+                calls.append(c)
+                found = True
+        if found:
+            spans.append(m.span())
+    if not calls:
+        dec = json.JSONDecoder()
+        i = 0
+        while (i := text.find("{", i)) >= 0:
+            try:
+                obj, end = dec.raw_decode(text, i)
+            except json.JSONDecodeError:
+                i += 1
+                continue
+            c = _coerce_call(obj) if isinstance(obj, dict) and ("tool" in obj or "name" in obj) else None
+            if c:
+                calls.append(c)
+                spans.append((i, end))
+            i = end
+    rest = text
+    for s, e in sorted(spans, reverse=True):
+        rest = rest[:s] + rest[e:]
+    return rest.strip(), calls
+
+
+class _Holdback:
+    """Emits text until a possible tool-call marker; holds the rest for parsing.
+
+    strict (json_fallback): hold from any marker.
+    lenient (auto): hold only if the reply STARTS with a marker, or a
+    <tool_call> tag appears anywhere; later braces/fences stream through.
+    """
+
+    def __init__(self, strict: bool) -> None:
+        self.strict = strict
+        self.started = strict  # lenient mode: has non-whitespace prose begun?
+        self.held = ""
+        self.pending = ""
+
+    def feed(self, text: str) -> str:
+        if self.held:
+            self.held += text
+            return ""
+        s = self.pending + text
+        self.pending = ""
+        if not self.started:
+            lead = s.lstrip()
+            if not lead:
+                self.pending = s
+                return ""
+            if any(lead.startswith(m) for m in _MARKERS):
+                self.held = lead
+                return ""
+            if any(m.startswith(lead) for m in _MARKERS):  # partial marker
+                self.pending = s
+                return ""
+            self.started = True
+        markers = _MARKERS if self.strict else ("<tool_call>",)
+        idx = [i for i in (s.find(m) for m in markers) if i >= 0]
+        if idx:
+            i = min(idx)
+            self.held = s[i:]
+            return s[:i]
+        keep = max((_partial_suffix(s, m) for m in markers), default=0)
+        self.pending = s[len(s) - keep:] if keep else ""
+        return s[: len(s) - keep]
+
+    def rest(self) -> str:
+        return self.held + self.pending
+
+
+# ---------------------------------------------------------------- client
+
+class OpenAICompatLLM:
+    def __init__(self, cfg: dict[str, Any], client: Any | None = None) -> None:
+        c = cfg["llm"]
+        self.cfg = c
+        self.model = c["model"]
+        self.temperature = c.get("temperature", 0.4)
+        self.max_tokens = c.get("max_tokens", 1024)
+        self.mode = c.get("tool_calling", "auto")
+        self.extra_body = c.get("extra_body") or None
+        key = c.get("api_key", "local")
+        if c.get("api_key_env"):
+            key = os.environ.get(c["api_key_env"], key)
+        if client is None:
+            from openai import OpenAI
+
+            client = OpenAI(base_url=c["base_url"], api_key=key or "local",
+                            timeout=c.get("timeout_s", 120), max_retries=0)
+        self.client = client
+
+    def _kwargs(self, messages, tools, stream):
+        kw: dict[str, Any] = dict(model=self.model, messages=messages, stream=stream,
+                                  temperature=self.temperature, max_tokens=self.max_tokens)
+        if tools and self.mode != "json_fallback":
+            kw["tools"] = tools
+        if self.extra_body:
+            kw["extra_body"] = self.extra_body
+        return kw
+
+    def chat(self, messages: list[dict], tools: list[dict] | None,
+             stream: bool = True) -> Iterator[dict]:
+        kw = self._kwargs(messages, tools, stream)
+        resp = self.client.chat.completions.create(**kw)
+        fallback = self.mode in ("json_fallback", "auto") and bool(tools)
+        think = ThinkStripper()
+        hold = _Holdback(self.mode == "json_fallback") if fallback else None
+        acc: dict[int, dict] = {}
+        full_text = ""
+
+        def process(text: str) -> str:
+            nonlocal full_text
+            out = think.feed(text)
+            full_text += out
+            return hold.feed(out) if hold else out
+
+        chunks = [resp] if not stream else resp
+        for ch in chunks:
+            if not getattr(ch, "choices", None):
+                continue
+            choice = ch.choices[0]
+            d = getattr(choice, "delta", None) if stream else getattr(choice, "message", None)
+            if d is None:
+                continue
+            text = getattr(d, "content", None)
+            if text:
+                out = process(text)
+                if out:
+                    yield {"content": out}
+            for tc in getattr(d, "tool_calls", None) or []:
+                idx = getattr(tc, "index", None)
+                if idx is None:
+                    idx = len(acc)
+                slot = acc.setdefault(idx, {"id": None, "name": "", "args": ""})
+                if getattr(tc, "id", None):
+                    slot["id"] = tc.id
+                fn = getattr(tc, "function", None)
+                if fn is not None:
+                    if getattr(fn, "name", None):
+                        slot["name"] += fn.name
+                    if getattr(fn, "arguments", None):
+                        slot["args"] += fn.arguments
+
+        tail = think.flush()
+        if tail:
+            full_text += tail
+            out = hold.feed(tail) if hold else tail
+            if out:
+                yield {"content": out}
+
+        calls = []
+        for _, s in sorted(acc.items()):
+            if not s["name"]:
+                continue
+            try:
+                args = json.loads(s["args"]) if s["args"].strip() else {}
+            except json.JSONDecodeError:
+                args = {"_raw": s["args"]}
+            if not isinstance(args, dict):
+                args = {"_raw": args}
+            calls.append({"id": s["id"] or _cid(), "name": s["name"], "arguments": args})
+
+        if hold is not None:
+            leftover = hold.rest()
+            if calls:
+                pass  # native calls win; drop any held JSON-ish text
+            else:
+                prose, parsed = parse_text_tool_calls(leftover)
+                if parsed:
+                    calls = parsed
+                    if prose.strip():
+                        yield {"content": prose}
+                elif leftover:
+                    yield {"content": leftover}
+        if calls:
+            yield {"tool_calls": calls}

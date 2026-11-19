@@ -1,0 +1,164 @@
+"""Sentinel entry point.
+
+  uv run python main.py --text            # typed chat, streamed text replies
+  uv run python main.py --text --speak    # typed chat, spoken replies (Piper)
+  uv run python main.py --voice           # push-to-talk / VAD voice loop
+  uv run python main.py --model NAME      # override llm.model for this run
+"""
+from __future__ import annotations
+
+import argparse
+import queue
+import signal
+import sys
+import threading
+from collections.abc import Callable, Iterator
+
+from rich.console import Console
+from rich.panel import Panel
+
+from agent.loop import Agent
+from core.config import load_config
+from llm.client import OpenAICompatLLM
+from memory.history import History
+from memory.tools import SearchNotesTool
+from tools import registry
+
+console = Console()
+
+
+# ------------------------------------------------------------------ confirmers
+class TypedConfirmer:
+    """Shows the risky action on screen; only the exact word 'confirm' approves it."""
+
+    def __init__(self, ask: Callable[[str], str] | None = None) -> None:
+        self.ask = ask or (lambda p: console.input(p))
+
+    def confirm(self, prompt: str) -> bool:
+        console.print(Panel(prompt, title="[bold red]Confirmation required", border_style="red"))
+        try:
+            ans = self.ask("[red]Type 'confirm' to proceed, anything else cancels: [/red]")
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return ans.strip().lower() == "confirm"
+
+
+# ------------------------------------------------------------------ helpers
+def text_bridge() -> tuple[Callable[[str], None], Callable[[], None], Iterator[str]]:
+    """Turn the agent's on_text callback into an iterator for TTS.speak_stream."""
+    q: queue.Queue[str | None] = queue.Queue()
+
+    def it() -> Iterator[str]:
+        while (item := q.get()) is not None:
+            yield item
+
+    return q.put, lambda: q.put(None), it()
+
+
+class Session:
+    def __init__(self, cfg: dict, confirmer, history: History, session_id: str | None) -> None:
+        self.cfg = cfg
+        self.history = history
+        self.sid = session_id or history.new_session()
+        prior = history.load(self.sid) if session_id else []
+        tools = registry.build_tools(cfg, confirmer) + [SearchNotesTool(cfg=cfg)]
+        self.agent = Agent(OpenAICompatLLM(cfg), tools, cfg, history=prior)
+        self.cancel = threading.Event()
+
+    def turn(self, text: str, on_text: Callable[[str], None]) -> str:
+        self.cancel.clear()
+        start = len(self.agent.messages)
+        try:
+            return self.agent.run(text, on_text, self.cancel)
+        except Exception as e:  # LLM server down, timeout, bad response: report, keep the session alive
+            msg = f" Sorry, the language model failed: {type(e).__name__}. Check that the model server is running."
+            on_text(msg)
+            console.print(f"\n[red]{type(e).__name__}: {e}[/red]")
+            return msg
+        finally:
+            for m in self.agent.messages[start:]:
+                self.history.append(self.sid, m)
+
+    def stop(self) -> None:
+        """Kill switch: stop generation and any running tool."""
+        self.cancel.set()
+        registry.abort()
+
+
+# ------------------------------------------------------------------ modes
+def run_text(cfg: dict, speak: bool, session_id: str | None) -> None:
+    tts = None
+    if speak:
+        from voice.tts import make_tts
+        tts = make_tts(cfg)
+        tts.warmup()
+    sess = Session(cfg, TypedConfirmer(), History(cfg=cfg), session_id)
+    console.print(f"[bold green]Sentinel[/] (text mode) model={cfg['llm']['model']} session={sess.sid}")
+    console.print("[dim]Ctrl+C stops the current reply/tool. Ctrl+D or 'exit' quits.[/dim]")
+
+    while True:
+        try:
+            line = console.input("[bold cyan]you> [/]").strip()
+        except EOFError:
+            break
+        except KeyboardInterrupt:
+            console.print()
+            continue
+        if not line:
+            continue
+        if line.lower() in {"exit", "quit"}:
+            break
+        console.print("[bold green]sentinel> [/]", end="")
+        prev = signal.signal(signal.SIGINT, lambda *_: sess.stop())
+        try:
+            if tts is None:
+                sess.turn(line, lambda c: console.print(c, end="", markup=False, highlight=False))
+            else:
+                put, close, chunks = text_bridge()
+
+                def worker() -> None:
+                    try:
+                        sess.turn(line, lambda c: (console.print(c, end="", markup=False, highlight=False), put(c)))
+                    finally:
+                        close()
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                tts.speak_stream(chunks)
+                t.join()
+        finally:
+            signal.signal(signal.SIGINT, prev)
+            if sess.cancel.is_set():
+                if tts:
+                    tts.stop()
+                console.print("\n[yellow]stopped[/]")
+        console.print()
+
+
+def run_voice(cfg: dict, session_id: str | None) -> None:
+    from voice.voice_loop import run_voice_loop
+    run_voice_loop(cfg, session_id, Session, console)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Sentinel local security assistant")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--text", action="store_true", help="typed chat (default)")
+    mode.add_argument("--voice", action="store_true", help="voice loop")
+    ap.add_argument("--speak", action="store_true", help="with --text: speak replies")
+    ap.add_argument("--model", help="override llm.model")
+    ap.add_argument("--session", help="resume a session id")
+    ap.add_argument("--config", help="path to config.yaml")
+    a = ap.parse_args(argv)
+
+    cfg = load_config(a.config)
+    if a.model:
+        cfg["llm"]["model"] = a.model
+    if a.voice:
+        run_voice(cfg, a.session)
+    else:
+        run_text(cfg, a.speak, a.session)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

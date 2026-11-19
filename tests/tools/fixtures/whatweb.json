@@ -1,0 +1,5 @@
+[
+{"target":"http://172.30.0.11","http_status":302,"request_config":{"headers":{"User-Agent":"WhatWeb/0.6.4"}},"plugins":{"Apache":{"version":["2.4.69"]},"Cookies":{"string":["PHPSESSID","security"]},"Country":{"string":["RESERVED"],"module":["ZZ"]},"HTTPServer":{"os":["Debian Linux"],"string":["Apache/2.4.69 (Debian)"]},"HttpOnly":{"string":["PHPSESSID","security"]},"IP":{"string":["172.30.0.11"]},"PHP":{"version":["8.5.12"]},"RedirectLocation":{"string":["login.php"]},"X-Powered-By":{"string":["PHP/8.5.12"]}}}
+,
+{"target":"http://172.30.0.11/login.php","http_status":200,"request_config":{"headers":{"User-Agent":"WhatWeb/0.6.4","Cookie":"security=impossible; PHPSESSID=83440ed739771925450f973964130d36; PHPSESSID=c250766c91e54c56a348101236e170ae"}},"plugins":{"Apache":{"version":["2.4.69"]},"Country":{"string":["RESERVED"],"module":["ZZ"]},"DVWA":{},"HTML5":{},"HTTPServer":{"os":["Debian Linux"],"string":["Apache/2.4.69 (Debian)"]},"IP":{"string":["172.30.0.11"]},"PasswordField":{"string":["password"]},"PHP":{"version":["8.5.12"]},"Title":{"string":["Login :: Damn Vulnerable Web Application (DVWA)"]},"X-Powered-By":{"string":["PHP/8.5.12"]}}}
+]
