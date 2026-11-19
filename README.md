@@ -1,0 +1,167 @@
+# Sentinel
+
+Sentinel is a local, voice-driven security assistant. It operates offline on your computer.
+
+- It listens with push-to-talk, transcribes your speech, and speaks its replies.
+- It runs security tools in an isolated Kali Linux container.
+- It searches your own notes and gives citations.
+- A local LLM (Qwen3.5 9B abliterated, through Ollama) gives the answers.
+
+Every network action goes through `scope.yaml`. Every action goes into `logs/audit.jsonl`.
+
+## Requirements
+
+| Item | Minimum |
+|---|---|
+| Operating system | Arch Linux or CachyOS (the setup script uses `pacman`) |
+| RAM | 16 GB |
+| Free disk space | 25 GB (model 6.5 GB, Kali image 5.7 GB, lab images 4 GB) |
+| Audio | A microphone and headphones |
+
+**CAUTION:** Use headphones for voice mode. Without them, the microphone can hear Sentinel's own voice.
+
+## Setup
+
+1. Open a terminal in the project folder.
+2. Do the setup script:
+
+   ```sh
+   ./scripts/setup.sh
+   ```
+
+3. Answer the questions. The script asks before each system change.
+4. If the script added you to the `docker` group, log out and log in again.
+
+The script installs the system packages, makes the Python environment, downloads the voice and the model, builds the Kali image, starts the lab, indexes your notes, and does the tests.
+
+Other options:
+
+| Command | Result |
+|---|---|
+| `./scripts/setup.sh --check` | Shows what is not done. It changes nothing. |
+| `./scripts/setup.sh --yes` | Does all steps without questions. |
+| `./scripts/setup.sh --no-lab` | Does not build or start the lab. |
+| `./scripts/setup.sh --no-model` | Does not download the LLM. |
+
+You can do the setup script again at any time. It skips steps that are complete.
+
+## Use
+
+### Text chat
+
+```sh
+uv run python main.py --text
+```
+
+- Type a question and press Enter.
+- Press `Ctrl+C` to stop the current reply or tool.
+- Type `exit` or press `Ctrl+D` to quit.
+- Add `--speak` to hear the replies.
+
+### Voice
+
+```sh
+uv run python main.py --voice
+```
+
+1. Press the push-to-talk hotkey (`Ctrl+Alt+Space`).
+2. Speak.
+3. Stop. Sentinel transcribes, thinks and speaks.
+
+To stop Sentinel, say "Sentinel, stop", or press `Ctrl+Alt+K`.
+
+On KDE Wayland, you must bind the hotkeys yourself. See `voice/README.md`.
+
+### Example requests
+
+- "Scan the lab web server."
+- "Enumerate DVWA."
+- "What did my notes say about Kerberoasting?"
+- "Search exploits for vsftpd 2.3.4."
+
+## Safety
+
+`scope.yaml` controls the network targets.
+
+| Target | Result |
+|---|---|
+| In scope (the lab network `172.30.0.0/24`) | The tool runs. |
+| Out of scope | Sentinel asks you to confirm first. |
+| Excluded (`172.30.0.1`, your computer) | Sentinel blocks it. You cannot confirm it. |
+
+Sentinel also asks you to confirm these actions:
+
+- Destructive commands (for example `rm -rf`, `dd`, `mkfs`, package removal).
+- Exploits.
+
+**WARNING:** Do not add your home network or other networks to `scope.yaml` unless you own them or have written permission to test them.
+
+## Lab
+
+The lab has Kali, DVWA, OWASP Juice Shop and Metasploitable 2. They are on an isolated Docker network. This network has no internet and no access to your home network.
+
+```sh
+cd docker
+docker compose --profile all up -d    # start all
+docker compose --profile all down     # stop all
+```
+
+See `docs/lab.md` for addresses, logins and RAM use.
+
+## Notes (RAG)
+
+1. Put your Markdown notes in `data/notes/`.
+2. Index them:
+
+   ```sh
+   uv run python -m memory.cli reindex
+   ```
+
+3. Ask Sentinel about them. Replies show the file and the heading.
+
+## Audit log
+
+Sentinel writes each tool action to `logs/audit.jsonl`. The viewer shows this log.
+
+| Command | Result |
+|---|---|
+| `uv run python scripts/audit_view.py` | Shows the last 20 entries. |
+| `uv run python scripts/audit_view.py -n 0` | Shows all entries. |
+| `uv run python scripts/audit_view.py --blocked` | Shows blocked and declined actions only. |
+| `uv run python scripts/audit_view.py --tool nmap_scan --since 2026-11-19` | Filters by tool and date. |
+| `uv run python scripts/audit_view.py --target dvwa` | Filters by target text. |
+| `uv run python scripts/audit_view.py --show 12` | Shows the full output of entry 12. |
+| `uv run python scripts/audit_view.py --stats` | Shows counts by tool and status. |
+| `uv run python scripts/audit_view.py --markdown > reports/activity.md` | Makes a Markdown table for a report. |
+
+## Change the model or the server
+
+All settings are in `config.yaml`. You do not change code.
+
+- **Other Ollama model:** change `llm.model`.
+- **Other server** (llama-server, vLLM, a server on another computer, or a cloud endpoint): change `llm.base_url` and `llm.model`. The server must support the OpenAI `/v1/chat/completions` API.
+- **API key:** set `llm.api_key_env` to the name of an environment variable. Put the key in that variable. Do not put keys in `config.yaml`.
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `core/` | Interfaces and config loader |
+| `llm/` | OpenAI-compatible client |
+| `agent/` | Agent loop and system prompt |
+| `voice/` | Speech-to-text, VAD, push-to-talk, text-to-speech |
+| `tools/` | Tool layer, scope checks, audit log |
+| `memory/` | Chat history and notes search |
+| `finetune/` | Fine-tuning pipeline (not complete) |
+| `docker/` | Kali image and lab |
+| `docs/` | Hardware report, model bake-off, lab guide |
+| `scripts/` | Setup, audit viewer, bake-off, TTS demo |
+| `tests/` | Tests (`uv run pytest`) |
+
+## Tests
+
+```sh
+uv run pytest -q
+```
+
+The tests do not need Docker, the model or a microphone.

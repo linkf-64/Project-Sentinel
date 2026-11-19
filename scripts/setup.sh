@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Sentinel one-command setup (Arch / CachyOS).
+#
+#   ./scripts/setup.sh            # full setup, asks before each system change
+#   ./scripts/setup.sh --yes      # do not ask
+#   ./scripts/setup.sh --no-lab   # skip the Kali image and lab containers
+#   ./scripts/setup.sh --no-model # skip the LLM download
+#   ./scripts/setup.sh --check    # only report what is missing, change nothing
+#
+# Safe to run again: every step checks first and skips work that is already done.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+YES=0 LAB=1 MODEL=1 CHECK=0
+for arg in "$@"; do
+  case "$arg" in
+    -y|--yes) YES=1 ;;
+    --no-lab) LAB=0 ;;
+    --no-model) MODEL=0 ;;
+    --check) CHECK=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32mok\033[0m   %s\n' "$*"; }
+todo() { printf '  \033[33mtodo\033[0m %s\n' "$*"; MISSING=$((MISSING + 1)); }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+MISSING=0
+
+ask() {  # ask "question" -> 0 if yes
+  [[ $YES == 1 ]] && return 0
+  local r; read -r -p "  $1 [Y/n] " r </dev/tty || return 1
+  [[ -z $r || $r =~ ^[Yy] ]]
+}
+
+# sudo: use a graphical password prompt when SUDO_ASKPASS is set (e.g. from Claude Code).
+SUDO=(sudo)
+[[ -n ${SUDO_ASKPASS:-} ]] && SUDO=(sudo -A)
+
+# docker: work even before a re-login has applied the docker group.
+docker_cmd() {
+  if docker info >/dev/null 2>&1; then docker "$@"; else "${SUDO[@]}" docker "$@"; fi
+}
+
+cfg() {  # cfg llm.model -> value from config.yaml
+  uv run --quiet python -c '
+import sys, yaml
+v = yaml.safe_load(open("config.yaml"))
+for k in sys.argv[1].split("."):
+    v = v[k]
+print(v)' "$1"
+}
+
+# ---------------------------------------------------------------- system packages
+bold "System packages"
+command -v pacman >/dev/null || die "this script supports Arch-based systems (pacman). See README.md for manual steps."
+
+PKGS=(uv git portaudio docker docker-compose docker-buildx)
+# Ollama build: Vulkan for Intel/AMD iGPUs, CUDA for NVIDIA, plain CPU otherwise.
+if lspci 2>/dev/null | grep -qi 'vga.*nvidia\|3d.*nvidia'; then PKGS+=(ollama-cuda)
+elif command -v vulkaninfo >/dev/null || lspci 2>/dev/null | grep -qiE 'vga.*(intel|amd|ati)'; then PKGS+=(ollama-vulkan)
+else PKGS+=(ollama)
+fi
+
+NEED=()
+for p in "${PKGS[@]}"; do
+  if pacman -Qq "$p" >/dev/null 2>&1; then ok "$p"; else todo "$p"; NEED+=("$p"); fi
+done
+if (( ${#NEED[@]} )) && [[ $CHECK == 0 ]]; then
+  ask "Install ${NEED[*]} with pacman?" && "${SUDO[@]}" pacman -S --needed --noconfirm "${NEED[@]}"
+fi
+
+# ---------------------------------------------------------------- services and groups
+bold "Services"
+for svc in docker ollama; do
+  if systemctl is-active --quiet "$svc"; then ok "$svc is active"
+  else
+    todo "$svc is not active"
+    [[ $CHECK == 0 ]] && ask "Enable and start $svc?" && "${SUDO[@]}" systemctl enable --now "$svc"
+  fi
+done
+
+if id -nG "$USER" | grep -qw docker || getent group docker | grep -qw "$USER"; then
+  ok "$USER is in the docker group"
+  id -nG | grep -qw docker || echo "       (log out and in again so this session gets the group)"
+else
+  todo "$USER is not in the docker group"
+  if [[ $CHECK == 0 ]] && ask "Add $USER to the docker group?"; then
+    "${SUDO[@]}" usermod -aG docker "$USER"
+    echo "       Log out and in again later. This script uses sudo for docker until then."
+  fi
+fi
+
+# ---------------------------------------------------------------- python env
+bold "Python environment"
+if [[ $CHECK == 1 ]]; then
+  [[ -d .venv ]] && ok ".venv exists" || todo ".venv (run: uv sync)"
+else
+  uv sync --quiet && ok "uv sync (pinned versions from uv.lock)"
+fi
+mkdir -p data/notes data/raw logs reports models
+
+# ---------------------------------------------------------------- piper voice
+bold "TTS voice"
+VOICE="$(cfg voice.tts.piper_voice)"
+VDIR="$(cfg voice.tts.voice_dir)"
+if [[ -f "$VDIR/$VOICE.onnx" ]]; then ok "$VOICE"
+else
+  todo "$VOICE (about 60 MB)"
+  [[ $CHECK == 0 ]] && uv run --quiet python -m piper.download_voices --download-dir "$VDIR" "$VOICE" && ok "downloaded $VOICE"
+fi
+
+# ---------------------------------------------------------------- LLM
+bold "LLM"
+if [[ $MODEL == 1 ]]; then
+  MODEL_NAME="$(cfg llm.model)"
+  BASE_URL="$(cfg llm.base_url)"
+  if [[ $BASE_URL != *127.0.0.1:11434* && $BASE_URL != *localhost:11434* ]]; then
+    ok "llm.base_url is $BASE_URL (not local Ollama), so no model download"
+  elif ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qxF "$MODEL_NAME"; then
+    ok "$MODEL_NAME"
+  else
+    todo "$MODEL_NAME (about 6-7 GB)"
+    [[ $CHECK == 0 ]] && ask "Download $MODEL_NAME with ollama pull?" && ollama pull "$MODEL_NAME"
+  fi
+else
+  echo "  skipped (--no-model)"
+fi
+
+# ---------------------------------------------------------------- lab
+bold "Kali container and lab"
+if [[ $LAB == 1 ]]; then
+  if docker_cmd image inspect sentinel-kali:latest >/dev/null 2>&1; then ok "sentinel-kali image"
+  else
+    todo "sentinel-kali image (about 5.7 GB, needs internet)"
+    [[ $CHECK == 0 ]] && ask "Build the Kali image now?" && docker_cmd compose -f docker/docker-compose.yml build kali
+  fi
+  if [[ $CHECK == 0 ]]; then
+    echo "  Lab targets: juice (Juice Shop), dvwa (DVWA + DB), msf2 (Metasploitable 2), all"
+    if ask "Start Kali and all lab targets now?"; then
+      docker_cmd compose -f docker/docker-compose.yml --profile all up -d
+    else
+      docker_cmd compose -f docker/docker-compose.yml up -d kali
+    fi
+  fi
+else
+  echo "  skipped (--no-lab)"
+fi
+
+# ---------------------------------------------------------------- notes index and tests
+bold "Notes index"
+if [[ $CHECK == 0 ]]; then
+  uv run --quiet python -m memory.cli reindex && ok "notes indexed (data/notes)"
+fi
+
+bold "Tests"
+if [[ $CHECK == 0 ]]; then
+  uv run pytest -q --no-header 2>&1 | tail -1
+fi
+
+bold "Done"
+if [[ $CHECK == 1 ]]; then
+  echo "  $MISSING item(s) to do. Run without --check to fix them."
+else
+  cat <<'EOF'
+  Text chat:   uv run python main.py --text
+  Voice:       uv run python main.py --voice
+  Audit log:   uv run python scripts/audit_view.py
+  Lab docs:    docs/lab.md
+EOF
+fi
