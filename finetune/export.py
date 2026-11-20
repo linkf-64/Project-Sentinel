@@ -148,34 +148,56 @@ def _download(url: str, dest: Path) -> str:
     return h.hexdigest()
 
 
-def fetch_llama_cpp(lc: dict, log=print) -> Path:
-    """Download the pinned llama.cpp converter (source) and the prebuilt llama-quantize into lc['dir']."""
+class ChecksumError(RuntimeError):
+    pass
+
+
+def _download_verified(url: str, dest: Path, expected: str | None, what: str, log=print) -> None:
+    """Download url to dest and check its sha256 against the pinned value. On mismatch, delete it and raise."""
+    if not expected:
+        raise ChecksumError(f"no pinned sha256 for {what} in finetune.export.llama_cpp; refusing to use an unverified download")
+    got = _download(url, dest)
+    if got.lower() != expected.lower():
+        dest.unlink(missing_ok=True)
+        raise ChecksumError(f"sha256 mismatch for {what}: expected {expected}, got {got}. The download was deleted.")
+    log(f"  sha256 ok ({what})")
+
+
+def needs_quantize(quant: str) -> bool:
+    return quant.lower() not in DIRECT_OUTTYPES
+
+
+def fetch_llama_cpp(lc: dict, need_quantize: bool = True, log=print) -> Path:
+    """Download the pinned llama.cpp converter (source) and, only if needed, the prebuilt llama-quantize.
+
+    Every download is checked against the sha256 pinned in config.yaml before it is extracted or executed.
+    """
     d = ftcfg.resolve(lc["dir"])
     tag = lc["tag"]
-    if (d / "convert_hf_to_gguf.py").is_file() and list(d.rglob("llama-quantize")):
-        return d
     d.mkdir(parents=True, exist_ok=True)
-    src = d / f"src-{tag}.tar.gz"
-    log(f"downloading llama.cpp {tag} converter ...")
-    log(f"  sha256 {_download(lc['source_url'].format(tag=tag), src)}")
-    with tarfile.open(src) as t:
-        want = []
-        for m in t.getmembers():
-            rel = m.name.split("/", 1)[1] if "/" in m.name else ""
-            if "/tests/" in "/" + rel:          # llama.cpp test packages would clash with ours under pytest
-                continue
-            if rel == "convert_hf_to_gguf.py" or rel.startswith(("conversion/", "gguf-py/")):
-                m.name = rel
-                want.append(m)
-        t.extractall(d, members=want, filter="data")
-    src.unlink()
-    asset = lc["bin_asset"].format(tag=tag)
-    binp = d / asset
-    log(f"downloading {asset} (llama-quantize) ...")
-    log(f"  sha256 {_download(lc['release_url'].format(tag=tag, asset=asset), binp)}")
-    with tarfile.open(binp) as t:
-        t.extractall(d / "bin", filter="data")
-    binp.unlink()
+    if not (d / "convert_hf_to_gguf.py").is_file():
+        src = d / f"src-{tag}.tar.gz"
+        log(f"downloading llama.cpp {tag} converter ...")
+        _download_verified(lc["source_url"].format(tag=tag), src, lc.get("source_sha256"), f"llama.cpp {tag} source", log)
+        with tarfile.open(src) as t:
+            want = []
+            for m in t.getmembers():
+                rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                if "/tests/" in "/" + rel:          # llama.cpp test packages would clash with ours under pytest
+                    continue
+                if rel == "convert_hf_to_gguf.py" or rel.startswith(("conversion/", "gguf-py/")):
+                    m.name = rel
+                    want.append(m)
+            t.extractall(d, members=want, filter="data")
+        src.unlink()
+    if need_quantize and not list(d.rglob("llama-quantize")):
+        asset = lc["bin_asset"].format(tag=tag)
+        binp = d / asset
+        log(f"downloading {asset} (llama-quantize) ...")
+        _download_verified(lc["release_url"].format(tag=tag, asset=asset), binp, lc.get("bin_sha256"), asset, log)
+        with tarfile.open(binp) as t:
+            t.extractall(d / "bin", filter="data")
+        binp.unlink()
     return d
 
 
@@ -238,7 +260,14 @@ def run(a: argparse.Namespace) -> int:
         if not (merged_dir / "config.json").is_file():
             print(f"error: no merged model in {merged_dir}", file=sys.stderr)
             return 1
-        lc_dir = fetch_llama_cpp(ec["llama_cpp"]) if a.fetch_llama_cpp else ftcfg.resolve(a.llama_cpp_dir or ec["llama_cpp"]["dir"])
+        if a.fetch_llama_cpp:
+            try:
+                lc_dir = fetch_llama_cpp(ec["llama_cpp"], need_quantize=needs_quantize(quant))
+            except ChecksumError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+        else:
+            lc_dir = ftcfg.resolve(a.llama_cpp_dir or ec["llama_cpp"]["dir"])
         conv = lc_dir / "convert_hf_to_gguf.py"
         if not conv.is_file():
             print(f"error: {conv} not found. Add --fetch-llama-cpp or --llama-cpp-dir.", file=sys.stderr)

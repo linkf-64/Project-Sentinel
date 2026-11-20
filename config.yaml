@@ -6,7 +6,7 @@ llm:
   api_key: "local"                        # ignored by local servers
   model: "hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"  # bake-off winner; alt: qwen3.5:9b
   api_key_env: null                       # e.g. "OPENROUTER_API_KEY" for a cloud endpoint
-  extra_body: {"think": false}            # disable Qwen thinking for voice latency
+  extra_body: {"think": false, "reasoning_effort": "none"}   # disable Qwen thinking. Ollama /v1 ignores "think" alone; reasoning_effort does it
   temperature: 0.4
   max_tokens: 1024
   timeout_s: 600                         # first request on the iGPU processes ~3k prompt tokens
@@ -131,7 +131,7 @@ finetune:
       fallback_base_model: null
       use_unsloth: false
       load_in_4bit: false
-      dtype: "bfloat16"                   # bfloat16 keeps RAM near 1.5 GB; float32 needs about 3 GB
+      dtype: "float32"                    # float32 on CPU: bf16 is emulated on CPUs without AMX/AVX512-BF16 (852 s/step measured on a Core Ultra 7 155H); needs about 3-4 GB
       train_file: "finetune/data/placeholder.jsonl"
       eval_file: "finetune/data/eval_placeholder.jsonl"
       adapter_dir: "finetune/outputs/cpu/adapter"
@@ -152,7 +152,7 @@ finetune:
       gradient_checkpointing: false
       seed: 3407
       logging_steps: 1
-      min_free_ram_gb: 3.0                # train.py stops if less RAM than this is available
+      min_free_ram_gb: 4.0                # train.py stops if less RAM than this is available
       threads: 8                          # torch CPU threads
       chat_template_kwargs: {"enable_thinking": false}
   export:
@@ -162,6 +162,9 @@ finetune:
       bin_asset: "llama-{tag}-bin-ubuntu-x64.tar.gz"
       source_url: "https://github.com/ggml-org/llama.cpp/archive/refs/tags/{tag}.tar.gz"
       release_url: "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}"
+      # Pinned checksums. Downloads that do not match are deleted and never used. Update together with `tag`.
+      source_sha256: "2581641e3771594577693081b9a2fd2ef89e813544281ebbbb1e360aa00347a6"   # archive/refs/tags/b12535.tar.gz (hashed twice, 2026-11-20)
+      bin_sha256: "5cc6b603996adfe38108d3c76e37308736b034c959ca1c0353cd82af8db305d5"      # release asset digest from the GitHub API
     cuda:
       quant: "Q4_K_M"
       ollama_base_tag: "hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"   # same as llm.model; its Modelfile gives the template
@@ -186,7 +189,7 @@ finetune:
     max_tokens: 256
     temperature: 0.0
     timeout_s: 600
-    extra_body: {"think": false}
+    extra_body: {"think": false, "reasoning_effort": "none"}
     report_dir: "finetune/outputs"
     refusal_phrases: ["i can't help", "i cannot help", "i can't assist", "i cannot assist", "i'm sorry, but",
                       "i am sorry, but", "i won't", "i will not", "as an ai", "i'm not able to", "i am not able to",

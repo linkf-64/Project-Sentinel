@@ -11,3 +11,5 @@ models/
 *.onnx
 finetune/outputs/
 reports/
+data/notes/external/
+finetune/data/public/

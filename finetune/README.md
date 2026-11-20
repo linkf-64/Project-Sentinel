@@ -109,6 +109,42 @@ How the converter works:
 
 **WARNING:** The scrubber finds common patterns only. It cannot find all secrets. Read your data before you upload it.
 
+### Optional: add filtered public data
+
+`finetune/filter_public.py` makes a small, checked training set from the public [OffsecCyber](https://huggingface.co/datasets/PentesterFlow/OffsecCyber) dataset (Apache-2.0).
+
+1. Download the train split into its own folder:
+
+   ```sh
+   mkdir -p finetune/outputs/public/offseccyber
+   curl -L -o finetune/outputs/public/offseccyber/train.jsonl \
+     https://huggingface.co/datasets/PentesterFlow/OffsecCyber/resolve/main/train.jsonl
+   ```
+
+2. Run the filter:
+
+   ```sh
+   uv run python -m finetune.filter_public
+   ```
+
+3. Read `finetune/data/public/offseccyber_review.md`. Remove bad rows from `finetune/data/public/offseccyber_filtered.jsonl`.
+4. Add the rows to your training file:
+
+   ```sh
+   cat finetune/data/public/offseccyber_filtered.jsonl >> finetune/data/train.jsonl
+   ```
+
+The filter keeps:
+
+| Part | Rows (2026-11-20) | Quality |
+|---|---|---|
+| PortSwigger Web Security Academy lab solutions | 212 | High. They follow the official solutions. |
+| HackerOne reports (top quality score only) | 150 (maximum) | Medium. Real reports, but the remediation text is a template. Use `--h1-max 0` to remove them. |
+
+The filter drops rows that another model wrote, text copied from books, CVE records, duplicates, cut-off answers, long answers and rows with possible secrets.
+
+**CAUTION:** Keep the public rows to less than half of your training data. These answers are long and written, not short and spoken. Too many of them can make Sentinel give long answers.
+
 ## 3. Train on a cloud GPU
 
 Read `cloud/README.md`. Short version:
