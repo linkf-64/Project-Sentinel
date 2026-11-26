@@ -1,0 +1,1629 @@
+"""Sentinel desktop GUI (PySide6).
+
+  uv run python -m gui.app [--voice] [--model NAME] [--config PATH]
+
+All logic lives in gui.engine.Engine. Worker threads never touch widgets:
+they emit Qt signals through the Bridge object, which are delivered on the UI thread.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QAction, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence,
+                           QPalette, QShortcut)
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSplitter,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QToolBar, QVBoxLayout, QWidget, QHeaderView,
+    QAbstractItemView, QMenu, QSizePolicy, QStackedWidget, QToolButton,
+)
+
+from gui.render import render_html, strip_think_stream
+from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
+
+ROOT = Path(__file__).resolve().parent.parent
+ICON_PATH = ROOT / "gui" / "assets" / "sentinel.svg"       # app/window icon (with its black card)
+MARK_PATH = ROOT / "gui" / "assets" / "sentinel-mark.svg"  # in-app logo: the head only, no card
+APP_ID = "sentinel"
+
+ACCENT = "#ffffff"     # main buttons and selection (white on the black theme)
+ON_ACCENT = "#000000"  # text on ACCENT
+STATE_LABELS = {"idle": "Idle", "thinking": "Thinking", "tool": "Running tool", "listening": "Listening",
+                "speaking": "Speaking", "loading": "Loading speech models",
+                "recording": "Recording, release to send", "transcribing": "Transcribing"}
+MODE_LABELS = {"regular": "Regular mode", "kali": "Kali mode"}
+MODE_HELP = {"regular": "General assistant. No Kali container or scan tools.",
+             "kali": "Pentest copilot. Kali container, lab and scan tools; active tools stay inside scope.yaml."}
+
+
+START_MODE = "regular"  # the app always starts in Regular mode (CLI: --mode kali)
+
+
+PTT_HINT = "Voice on, hold Mic or Ctrl+Alt+Space to talk"
+LLM_FAIL_MARK = "the language model failed"
+
+# Black theme: black background, dark grey surfaces, white text and accents. Red (the logo's eye colour) is kept
+# only for danger and errors.
+BG, SURFACE, SURFACE2 = "#000000", "#111113", "#1c1c20"
+BORDER, BORDER2 = "#24242a", "#3a3a42"
+TEXT, MUTED, FAINT = "#f2f2f2", "#a0a0a8", "#6e6e76"
+DANGER = "#ff3b4a"
+DANGER_BG = "#2a0b0f"  # error bubble / trash hover background
+CHEVRON = (ROOT / "gui" / "assets" / "chevron.svg").as_posix()
+BRAND_FONT_FILE = ROOT / "gui" / "assets" / "fonts" / "Orbitron-Variable.ttf"  # SIL OFL 1.1, see OFL.txt
+BRAND_FONT = "Orbitron"
+
+def brand_font(pt: float, spacing: float) -> QFont:
+    """The wordmark font: Orbitron, extra bold."""
+    f = QFont(BRAND_FONT)
+    f.setPointSizeF(pt)
+    f.setWeight(QFont.Weight.ExtraBold)
+    try:  # variable font: set the weight axis itself (Qt 6.7+)
+        f.setVariableAxis(QFont.Tag("wght"), 800.0)
+    except (AttributeError, TypeError):
+        pass
+    f.setLetterSpacing(QFont.AbsoluteSpacing, spacing)
+    return f
+
+
+def set_wordmark(label: "QLabel", text: str, pt: float, spacing: float) -> None:
+    """Draw the wordmark into a pixmap on `label`. The app style sheet sets fonts on every widget and cannot pick
+    a weight of the variable Orbitron font, so the text is painted with QPainter (which can)."""
+    from PySide6.QtGui import QFontMetricsF, QPainter, QPixmap
+    f = brand_font(pt, spacing)
+    fm = QFontMetricsF(f)
+    w, h = fm.horizontalAdvance(text) - spacing + 4, fm.height() + 2
+    dpr = label.devicePixelRatioF() or 1.0
+    pm = QPixmap(int(w * dpr), int(h * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    p.setFont(f)
+    p.setPen(QColor(TEXT))
+    p.drawText(QRectF(0, 0, w, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+    p.end()
+    label.setPixmap(pm)
+    label.setAccessibleName(text)
+
+
+def build_qss() -> str:
+    return f"""
+* {{ font-family: 'Inter','Noto Sans','DejaVu Sans',sans-serif; font-size: 10.5pt; }}
+QMainWindow, QDialog, QWidget#root {{ background: {BG}; color: {TEXT}; }}
+QWidget {{ color: {TEXT}; }}
+QToolBar {{ background: {BG}; border: none; border-bottom: 1px solid {BORDER}; padding: 10px 14px; spacing: 8px; }}
+QToolBar QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 6px 12px; color: {TEXT}; }}
+QToolBar QToolButton:hover {{ background: {SURFACE}; border-color: {BORDER}; }}
+QToolBar QToolButton:checked {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; }}
+QStatusBar {{ background: {BG}; border-top: 1px solid {BORDER}; color: {MUTED}; }}
+QStatusBar QLabel {{ padding: 0 10px; color: {MUTED}; }}
+QWidget#sidebar {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
+QWidget#brandBox, QWidget#header {{ background: transparent; }}
+QToolButton#topBtn, QToolButton#topMenu {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px;
+  padding: 6px 14px; color: {TEXT}; }}
+QToolButton#topMenu {{ padding-right: 30px; }}
+QToolButton#topBtn:hover, QToolButton#topMenu:hover {{ background: {SURFACE}; border-color: {ACCENT}; }}
+QToolButton#topBtn:checked {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; }}
+QToolButton#topMenu::menu-indicator {{ image: url({CHEVRON}); subcontrol-origin: padding;
+  subcontrol-position: center right; right: 10px; width: 12px; height: 12px; }}
+QMenu {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 6px; }}
+QMenu::item {{ padding: 8px 28px 8px 14px; border-radius: 6px; color: {TEXT}; }}
+QMenu::item:selected {{ background: {ACCENT}; color: {ON_ACCENT}; }}
+QLabel#brand {{ color: {TEXT}; background: transparent; }}
+QLineEdit, QPlainTextEdit, QComboBox, QTextBrowser#plain {{
+  background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 8px 10px;
+  color: {TEXT}; selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {ACCENT}; }}
+QComboBox {{ padding: 5px 10px; min-width: 130px; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox::down-arrow {{ image: url({CHEVRON}); width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{ background: {BG}; border: 1px solid {BORDER2}; selection-background-color: {ACCENT};
+  selection-color: {ON_ACCENT}; outline: none; }}
+QPushButton {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 8px 16px; color: {TEXT}; }}
+QPushButton:hover {{ background: {SURFACE}; border-color: {ACCENT}; }}
+QPushButton:pressed {{ background: {SURFACE2}; }}
+QPushButton:disabled {{ color: {FAINT}; background: {SURFACE}; border-color: {BORDER}; }}
+QPushButton#trash {{ padding: 6px; }}
+QPushButton#trash:hover {{ border-color: {DANGER}; background: {DANGER_BG}; }}
+QPushButton#primary {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; font-weight: 700; }}
+QPushButton#primary:hover {{ background: #d9d9d9; }}
+QPushButton#primary:disabled {{ background: {SURFACE2}; border-color: {SURFACE2}; color: {FAINT}; }}
+QPushButton#danger {{ background: {BG}; border-color: {DANGER}; color: {DANGER}; font-weight: 600; }}
+QPushButton#danger:hover {{ background: {DANGER}; color: #ffffff; }}
+QPushButton#danger:disabled {{ background: {BG}; border-color: {BORDER}; color: {FAINT}; }}
+QPushButton#mic:checked, QPushButton#mic:pressed {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; font-weight: 700; }}
+QListWidget {{ background: transparent; border: none; outline: none; }}
+QListWidget::item {{ padding: 0; margin: 2px 4px; border-radius: 8px; color: {TEXT}; }}
+QListWidget::item:hover {{ background: {SURFACE2}; }}
+QListWidget::item:selected {{ background: {BG}; color: {TEXT}; border: 1px solid {ACCENT}; }}
+QScrollArea {{ border: none; background: {BG}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {BORDER2}; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar:horizontal {{ height: 10px; background: transparent; }}
+QScrollBar::handle:horizontal {{ background: {BORDER2}; border-radius: 4px; }}
+QFrame#bubbleUser {{ background: {ACCENT}; border: 1px solid {ACCENT}; border-radius: 16px; }}
+QFrame#bubbleAssistant {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 16px; }}
+QFrame#bubbleError {{ background: {DANGER_BG}; border: 1px solid {DANGER}; border-radius: 12px; }}
+QFrame#bubbleUser QTextBrowser, QFrame#bubbleAssistant QTextBrowser, QFrame#bubbleError QTextBrowser {{
+  background: transparent; border: none; padding: 0; }}
+QLabel#toolline {{ color: {MUTED}; font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace; font-size: 9.5pt;
+  background: {BG}; border: 1px dashed {BORDER2}; border-radius: 8px; padding: 4px 10px; }}
+QCheckBox {{ spacing: 8px; color: {TEXT}; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {BORDER2}; background: {BG}; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+QTableWidget {{ background: {BG}; alternate-background-color: {SURFACE}; gridline-color: {BORDER};
+  border: 1px solid {BORDER}; border-radius: 8px; selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QHeaderView::section {{ background: {SURFACE}; color: {MUTED}; border: none; padding: 6px; border-bottom: 1px solid {BORDER2};
+  font-weight: 600; }}
+QSplitter::handle {{ background: {BORDER}; width: 1px; }}
+QToolTip {{ background: {ACCENT}; color: {ON_ACCENT}; border: none; padding: 4px 8px; }}
+QDialog#confirm {{ background: {BG}; border: 2px solid {DANGER}; border-radius: 12px; }}
+QDialog#confirm QPlainTextEdit {{ background: {SURFACE}; border-color: {BORDER2}; font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace; }}
+QDialog#confirm QLineEdit:focus {{ border-color: {DANGER}; }}
+QLabel#confirmTitle {{ color: {DANGER}; font-size: 13pt; font-weight: 700; }}
+QLabel#welcomeBrand {{ color: {TEXT}; background: transparent; }}
+QLabel#welcomeInfo {{ color: {MUTED}; background: transparent; }}
+QWidget#edge {{ background: {BORDER}; }}
+QWidget#edge:hover {{ background: {BORDER2}; }}
+"""
+
+
+QSS = build_qss()
+
+
+# ------------------------------------------------------------------ thread -> UI bridge
+class Bridge(QObject):
+    """Signals emitted from worker threads, delivered on the UI thread (queued connections)."""
+    text = Signal(str)
+    done = Signal(object)
+    state = Signal(str)
+    tool = Signal(str, str, object)
+    confirm = Signal(str, object)
+    voice_text = Signal(str)
+    error = Signal(str)
+    call = Signal(object)  # run an arbitrary callable on the UI thread
+
+
+# ------------------------------------------------------------------ chat widgets
+class Bubble(QFrame):
+    """One chat message. Size is computed explicitly so streaming text always fits."""
+    PAD_X, PAD_Y = 16, 11
+
+    def __init__(self, role: str, text: str = "") -> None:
+        super().__init__()
+        self.role = role
+        self.setObjectName({"user": "bubbleUser", "error": "bubbleError"}.get(role, "bubbleAssistant"))
+        self.view = QTextBrowser()
+        self.view.setFrameShape(QFrame.NoFrame)
+        self.view.setOpenExternalLinks(False)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.view.document().setDocumentMargin(0)
+        self.view.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(self.PAD_X, self.PAD_Y, self.PAD_X, self.PAD_Y)
+        lay.addWidget(self.view)
+        self.raw = ""
+        self.max_w = 700
+        self._pending = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._render)
+        self._typing_on = False
+        self._typing_phase = 0
+        self._typing_timer = QTimer(self)
+        self._typing_timer.setInterval(350)
+        self._typing_timer.timeout.connect(self._tick_typing)
+        if text:
+            self.set_text(text)
+        elif role == "assistant":
+            self.start_typing()  # animated dots until the first token arrives
+
+    def set_text(self, text: str) -> None:
+        self.raw = text
+        if text:
+            self.stop_typing()
+        self._schedule()
+
+    def append(self, chunk: str) -> None:
+        self.raw += chunk
+        if self._typing_on and self.raw.strip():
+            self.stop_typing()
+        self._schedule()
+
+    def _schedule(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def _shown_text(self) -> str:
+        return self.raw if self.role == "user" else strip_think_stream(self.raw)
+
+    def _render(self) -> None:
+        if self._typing_on and not self.raw.strip():
+            self._render_typing()
+            return
+        shown = self._shown_text()
+        color = {"error": DANGER, "user": ON_ACCENT}.get(self.role, TEXT)
+        if self.role in ("user", "error"):
+            from html import escape
+            body = escape(shown).replace("\n", "<br>")
+        else:
+            body = render_html(shown) or f"<span style='color:{FAINT}'>...</span>"
+        self.view.setHtml(f"<div style='color:{color};line-height:135%'>{body}</div>")
+        self.fit()
+
+    def flush(self) -> None:
+        self._timer.stop()
+        self.stop_typing()
+        self._render()
+
+    def start_typing(self) -> None:
+        if self.role != "assistant":
+            return
+        self._typing_on = True
+        self._typing_phase = 0
+        self._typing_timer.start()
+        self._render_typing()
+
+    def stop_typing(self) -> None:
+        if not self._typing_on:
+            return
+        self._typing_on = False
+        self._typing_timer.stop()
+
+    def _tick_typing(self) -> None:
+        self._typing_phase = (self._typing_phase + 1) % 3
+        self._render_typing()
+
+    def _render_typing(self) -> None:
+        dots = "&nbsp;".join(
+            f"<span style='color:{TEXT if self._typing_phase == i else FAINT};font-size:16px'>&#8226;</span>"
+            for i in range(3))
+        self.view.setHtml(f"<div style='line-height:135%'>{dots}</div>")
+        self.fit()
+
+    def fit(self, max_w: int | None = None) -> None:
+        if max_w:
+            self.max_w = max_w
+        inner_max = max(120, self.max_w - 2 * self.PAD_X)
+        doc = self.view.document()
+        doc.setTextWidth(inner_max)
+        ideal = int(doc.idealWidth()) + 6
+        inner_w = min(inner_max, max(ideal, 60))
+        doc.setTextWidth(inner_w)
+        h = int(doc.size().height()) + 4
+        self.view.setFixedSize(inner_w, h)
+        self.setFixedWidth(inner_w + 2 * self.PAD_X)
+
+
+class ChatView(QScrollArea):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body = QWidget()
+        self.body.setObjectName("root")
+        self.lay = QVBoxLayout(self.body)
+        self.lay.setContentsMargins(24, 18, 24, 18)
+        self.lay.setSpacing(12)
+        self.lay.addStretch(1)
+        self.setWidget(self.body)
+        self.bubbles: list[Bubble] = []
+        self._stick = True
+        self.verticalScrollBar().valueChanged.connect(self._track)
+        self.verticalScrollBar().rangeChanged.connect(self._range_changed)
+
+    def _track(self, v: int) -> None:
+        sb = self.verticalScrollBar()
+        self._stick = v >= sb.maximum() - 40
+
+    def _range_changed(self, _lo: int, hi: int) -> None:
+        if self._stick:
+            self.verticalScrollBar().setValue(hi)
+
+    def _max_bubble(self) -> int:
+        return max(260, int(self.viewport().width() * 0.80) - 48)
+
+    def _add_row(self, w: QWidget, align: str, grow: bool = True) -> None:
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        if align == "right":
+            h.addStretch(1)
+        h.addWidget(w)
+        if align != "right":
+            h.addStretch(1)
+        self.lay.insertWidget(self.lay.count() - 1, row)
+        (grow_in if grow else fade_in)(row)  # entrance animation for the new message
+
+    def add_message(self, role: str, text: str = "") -> Bubble:
+        b = Bubble(role, text)
+        b.fit(self._max_bubble())
+        self.bubbles.append(b)
+        self._add_row(b, "right" if role == "user" else "left", grow=role != "assistant")
+        self._stick = True
+        return b
+
+    def add_tool_line(self, text: str) -> None:
+        lab = QLabel(text)
+        lab.setObjectName("toolline")
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lab.setWordWrap(True)
+        lab.ensurePolished()  # apply the style sheet (monospace font, padding) before measuring
+        m = lab.contentsMargins()
+        pad = m.left() + m.right() + 2 * 10 + 2 * 1 + 8  # margins, QSS padding, border, rounding
+        want = lab.fontMetrics().horizontalAdvance(text) + pad
+        lab.setFixedWidth(min(want, self._max_bubble()))
+        self._add_row(lab, "left")
+
+    def add_error(self, text: str) -> Bubble:
+        return self.add_message("error", text)
+
+    def clear(self) -> None:
+        while self.lay.count() > 1:
+            item = self.lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.bubbles.clear()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        mw = self._max_bubble()
+        for b in self.bubbles:
+            b.fit(mw)
+
+    def texts(self) -> list[tuple[str, str]]:
+        return [(b.role, b._shown_text()) for b in self.bubbles]
+
+
+class InputBox(QPlainTextEdit):
+    """Enter sends, Shift+Enter inserts a newline."""
+    submitted = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setPlaceholderText("Ask Sentinel...  (Enter to send, Shift+Enter for a new line)")
+        self.setFixedHeight(64)
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not (ev.modifiers() & Qt.ShiftModifier):
+            self.submitted.emit()
+            return
+        super().keyPressEvent(ev)
+
+
+class Shell(QWidget):
+    """Central widget: the pages fill it; the chat sidebar floats over the left side when shown."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("root")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(0)
+        self.sidebar: QWidget | None = None
+        self.edge: QWidget | None = None
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        h = self.height()
+        if self.edge is not None:
+            self.edge.setGeometry(0, 0, self.edge.width(), h)
+            self.edge.raise_()
+        if self.sidebar is not None:
+            self.sidebar.setGeometry(0, 0, self.sidebar.width(), h)
+            self.sidebar.raise_()
+
+
+# ------------------------------------------------------------------ dialogs
+class ConfirmDialog(QDialog):
+    """Modal, red border. Only the exact word 'confirm' enables approval."""
+
+    def __init__(self, prompt: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("confirm")
+        self.setWindowTitle("Confirmation required")
+        self.setModal(True)
+        self.setMinimumWidth(560)
+        self.answer: str | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(12)
+        title = QLabel("Confirmation required")
+        title.setObjectName("confirmTitle")
+        lay.addWidget(title)
+        box = QPlainTextEdit(prompt)
+        box.setReadOnly(True)
+        box.setMinimumHeight(140)
+        lay.addWidget(box)
+        lay.addWidget(QLabel("Type  confirm  to approve. Anything else, Cancel or closing this window denies."))
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("confirm")
+        lay.addWidget(self.edit)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.cancel_btn = QPushButton("Cancel")
+        self.ok_btn = QPushButton("Approve")
+        self.ok_btn.setObjectName("danger")
+        self.ok_btn.setEnabled(False)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.ok_btn)
+        lay.addLayout(row)
+        self.edit.textChanged.connect(lambda t: self.ok_btn.setEnabled(t.strip().lower() == "confirm"))
+        self.edit.returnPressed.connect(self._approve)
+        self.ok_btn.clicked.connect(self._approve)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.cancel_btn.setDefault(True)
+        self.edit.setFocus()
+
+    def _approve(self) -> None:
+        if self.edit.text().strip().lower() == "confirm":
+            self.answer = self.edit.text()
+            self.accept()
+
+
+class NotesDialog(QDialog):
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Search notes")
+        self.resize(760, 560)
+        lay = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Search your notes (semantic)...")
+        self.go = QPushButton("Search")
+        self.go.setObjectName("primary")
+        self.reindex = QPushButton("Re-index notes")
+        row.addWidget(self.query, 1)
+        row.addWidget(self.go)
+        row.addWidget(self.reindex)
+        lay.addLayout(row)
+        self.status = QLabel("")
+        self.status.setStyleSheet(f"color:{MUTED}")
+        lay.addWidget(self.status)
+        self.results = QTextBrowser()
+        self.results.setObjectName("plain")
+        lay.addWidget(self.results, 1)
+        self.query.returnPressed.connect(self.search)
+        self.go.clicked.connect(self.search)
+        self.reindex.clicked.connect(self.do_reindex)
+
+    def search(self) -> None:
+        q = self.query.text().strip()
+        if not q:
+            return
+        self.status.setText("Searching...")
+        self.go.setEnabled(False)
+
+        def ok(hits) -> None:
+            self.go.setEnabled(True)
+            if not hits:
+                self.status.setText("No results. Is the notes index built? Try Re-index notes.")
+                self.results.setHtml("")
+                return
+            self.status.setText(f"{len(hits)} result(s)")
+            parts = []
+            from html import escape
+            for i, h in enumerate(hits, 1):
+                parts.append(f"<p><b style='color:{ACCENT}'>[{i}] {escape(h['citation'])}</b> "
+                             f"<span style='color:{FAINT}'>score {h['score']:.2f}</span></p>"
+                             f"<pre style='color:{TEXT}'>{escape(h['snippet'][:1200])}</pre><hr>")
+            self.results.setHtml("".join(parts))
+
+        def err(e: Exception) -> None:
+            self.go.setEnabled(True)
+            self.status.setText(f"Search failed: {type(e).__name__}: {e}")
+
+        self.win.run_bg(lambda: self.win.engine.search_notes(q), ok, err)
+
+    def do_reindex(self) -> None:
+        self.reindex.setEnabled(False)
+        self.status.setText("Re-indexing notes (the first run loads the embedding model)...")
+
+        def ok(stats) -> None:
+            self.reindex.setEnabled(True)
+            self.status.setText("Re-index done: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
+
+        def err(e: Exception) -> None:
+            self.reindex.setEnabled(True)
+            self.status.setText(f"Re-index failed: {type(e).__name__}: {e}")
+
+        self.win.run_bg(self.win.engine.reindex_notes, ok, err)
+
+
+class ActivityDialog(QDialog):
+    COLS = ("Time", "Tool", "Target / args", "Status")
+
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__(win)
+        self.win = win
+        self.rows: list[dict] = []
+        self.setWindowTitle("Activity log")
+        self.resize(900, 600)
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter by tool, target or status...")
+        self.refresh_btn = QPushButton("Refresh")
+        top.addWidget(self.filter, 1)
+        top.addWidget(self.refresh_btn)
+        lay.addLayout(top)
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        lay.addWidget(self.table, 3)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select a row to see the command and output.")
+        lay.addWidget(self.detail, 2)
+        self.count = QLabel("")
+        lay.addWidget(self.count)
+        self.filter.textChanged.connect(self.apply)
+        self.refresh_btn.clicked.connect(self.reload)
+        self.table.itemSelectionChanged.connect(self.show_detail)
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self.reload()
+
+    def reload(self) -> None:
+        try:
+            self.rows = self.win.engine.audit_entries()
+        except Exception as e:  # noqa: BLE001
+            self.rows = []
+            self.count.setText(f"Cannot read the audit log: {e}")
+        self.apply()
+
+    def apply(self) -> None:
+        q = self.filter.text().strip().lower()
+        shown = [r for r in self.rows if not q or q in " ".join((r["tool"], r["target"], r["status"], r["time"])).lower()]
+        self.shown = shown[::-1]  # newest first
+        self.table.setRowCount(len(self.shown))
+        for i, r in enumerate(self.shown):
+            for j, v in enumerate((r["time"], r["tool"], r["target"], r["status"])):
+                it = QTableWidgetItem(v)
+                if r["status"] in ("BLOCKED", "DECLINED"):
+                    it.setForeground(QColor(DANGER))
+                elif r["status"].startswith("exit"):
+                    it.setForeground(QColor("#e0b341"))
+                self.table.setItem(i, j, it)
+        self.count.setText(f"{len(self.shown)} of {len(self.rows)} entries")
+        self.detail.clear()
+
+    def show_detail(self) -> None:
+        sel = self.table.selectedItems()
+        if not sel:
+            return
+        e = self.shown[sel[0].row()]["raw"]
+        import json
+        self.detail.setPlainText(
+            f"command: {e.get('command')}\nrisk: {e.get('risk')}   scope: {e.get('scope_decision')}   "
+            f"confirmed: {e.get('confirmed')}   exit: {e.get('exit_code')}\nargs: {json.dumps(e.get('args', {}))}\n\n"
+            f"{e.get('output') or ''}")
+
+
+class ScopeDialog(QDialog):
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Scope")
+        self.resize(640, 480)
+        lay = QVBoxLayout(self)
+        self.path = QLabel("")
+        self.path.setStyleSheet(f"color:{MUTED}")
+        lay.addWidget(self.path)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setFont(QFont("monospace", 10))
+        lay.addWidget(self.view, 1)
+        note = QLabel("Read-only. Edit scope.yaml in a text editor; the tool layer enforces it.")
+        note.setStyleSheet(f"color:{MUTED}")
+        lay.addWidget(note)
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self.path.setText(str(self.win.engine.scope_path()))
+        self.view.setPlainText(self.win.engine.scope_text())
+
+
+# ------------------------------------------------------------------ main window
+class CenteredHeader(QWidget):
+    """Top bar: `left` and `right` at the edges, `center` always in the exact middle of the bar."""
+
+    GAP = 24
+
+    def __init__(self, left: QWidget, center: QWidget, right: QWidget) -> None:
+        super().__init__()
+        self.setObjectName("header")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(left)
+        row.addStretch(1)
+        row.addWidget(right)
+        self.left, self.center, self.right = left, center, right
+        center.setParent(self)
+        center.adjustSize()
+
+    def minimumSizeHint(self):  # noqa: N802
+        s = super().minimumSizeHint()
+        need = 2 * max(self.left.sizeHint().width(), self.right.sizeHint().width()) \
+            + self.center.sizeHint().width() + 2 * self.GAP
+        h = max(s.height(), self.center.sizeHint().height())
+        return QSize(min(need, self.left.sizeHint().width() + self.right.sizeHint().width()
+                         + self.center.sizeHint().width() + 2 * self.GAP), h)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSizeHint()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        c = self.center
+        c.adjustSize()
+        x = (self.width() - c.width()) // 2
+        # keep clear of the side widgets when the window is narrow
+        x = max(x, self.left.geometry().right() + self.GAP)
+        x = min(x, self.right.geometry().left() - self.GAP - c.width())
+        c.move(max(0, x), (self.height() - c.height()) // 2)
+        c.raise_()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, engine, start_voice: bool = False) -> None:
+        super().__init__()
+        self.engine = engine
+        self.bridge = Bridge()
+        self._assistant: Bubble | None = None
+        self._turn_text = ""
+        self._confirm_dialog: ConfirmDialog | None = None
+        self._ptt_used = False
+        self._ptt_key = False
+        self._kali = "unknown"  # unknown | starting | ready | failed
+        self._state = "idle"
+        self._ollama_ok = False
+        self.setWindowTitle("Sentinel")
+        self._fit_to_screen(1180, 780)
+        if ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(ICON_PATH)))
+
+        self._installed: list[str] | None = None
+        self._build_ui()
+        self.fill_models()
+        self._wire()
+        self.refresh_sessions()
+        self.update_status()
+        self.set_busy(False)
+        self.notify(f"{MODE_LABELS.get(self.engine.mode, self.engine.mode)}: " + MODE_HELP.get(self.engine.mode, ""))
+        QTimer.singleShot(0, self.refresh_models)
+        if self.engine.mode == "kali":
+            QTimer.singleShot(200, self.start_kali)
+        self._poll = QTimer(self)
+        self._poll.timeout.connect(self.refresh_models)
+        self._poll.start(20000)
+        self._side_timer = QTimer(self)
+        self._side_timer.timeout.connect(self._check_sidebar)
+        self._side_timer.start(80)
+        QApplication.instance().installEventFilter(self)
+        if start_voice:
+            QTimer.singleShot(300, lambda: self.voice_action.setChecked(True))
+
+    # ---- construction
+    def _fit_to_screen(self, w: int, h: int) -> None:
+        """Default size, but at most 80% x 85% of the screen (small screens, e.g. the Kali VM), centred."""
+        scr = QGuiApplication.primaryScreen()
+        if scr is None:
+            self.resize(w, h)
+            return
+        g = scr.availableGeometry()
+        w, h = min(w, int(g.width() * 0.80)), min(h, int(g.height() * 0.85))
+        self.resize(w, h)
+        self.move(g.x() + (g.width() - w) // 2, g.y() + (g.height() - h) // 2)
+
+    def _brand_box(self) -> QWidget:
+        """Logo and wordmark for the middle of the top bar."""
+        box = QWidget()
+        box.setObjectName("brandBox")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        row.addStretch(1)
+        logo = QLabel()
+        logo.setObjectName("brandLogo")
+        if MARK_PATH.exists():
+            logo.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(34, 34), self.devicePixelRatioF()))
+        logo.setFixedSize(34, 34)
+        row.addWidget(logo, 0, Qt.AlignVCenter)
+        text = QLabel()
+        text.setObjectName("brand")
+        set_wordmark(text, "SENTINEL", 15, 3)
+        row.addWidget(text, 0, Qt.AlignVCenter)
+        row.addStretch(1)
+        return box
+
+    def _build_ui(self) -> None:
+        tb = QToolBar("Main")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.PreventContextMenu)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+
+        # actions (also reachable by shortcut / tests)
+        self.voice_action = QAction("Voice mode", self)
+        self.voice_action.setCheckable(True)
+        self.voice_action.setToolTip("Hands-free voice: listens, transcribes, answers aloud")
+        self.notes_action = QAction("Notes", self)
+        self.notes_action.setToolTip("Search your notes, re-index")
+        self.activity_action = QAction("Activity log", self)
+        self.activity_action.setToolTip("Every tool run, from logs/audit.jsonl")
+        self.scope_action = QAction("Scope", self)
+        self.scope_action.setToolTip("Targets that active tools may reach (scope.yaml)")
+        self.new_action = QAction("New chat", self)
+        self.new_action.setShortcut(QKeySequence("Ctrl+N"))
+        self.addAction(self.new_action)  # shortcut only; the button is "New chat" in the sidebar
+
+        # left: model and mode
+        left = QWidget()
+        ll = QHBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(8)
+        lab = QLabel("Model")
+        lab.setStyleSheet(f"color:{MUTED}")
+        ll.addWidget(lab)
+        self.model_box = QComboBox()
+        self.model_box.setEditable(False)
+        self.model_box.setMinimumWidth(170)
+        ll.addWidget(self.model_box)
+        ll.addSpacing(8)
+        lab = QLabel("Mode")
+        lab.setStyleSheet(f"color:{MUTED}")
+        ll.addWidget(lab)
+        self.mode_box = QComboBox()
+        for key, text in MODE_LABELS.items():
+            self.mode_box.addItem(text, key)
+        self.mode_box.setCurrentIndex(max(0, self.mode_box.findData(self.engine.mode)))
+        if self.engine.locked_mode:  # e.g. Sentinel inside the Kali VM: Kali mode only
+            for i in range(self.mode_box.count()):
+                if self.mode_box.itemData(i) != self.engine.locked_mode:
+                    self.mode_box.model().item(i).setEnabled(False)
+                    self.mode_box.setItemData(i, "This machine runs Sentinel in "
+                                              f"{MODE_LABELS.get(self.engine.locked_mode)} only.", Qt.ToolTipRole)
+        self.mode_box.setMinimumWidth(130)
+        self.mode_box.setToolTip("Regular: general assistant, no Kali or scan tools.\n"
+                                 "Kali: pentest copilot with the Kali container, lab and scan tools.")
+        ll.addWidget(self.mode_box)
+
+        # right: voice toggle and the Tools drop-down (Notes, Activity log, Scope)
+        right = QWidget()
+        rl = QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        self.voice_btn = QToolButton()
+        self.voice_btn.setObjectName("topBtn")
+        self.voice_btn.setDefaultAction(self.voice_action)
+        rl.addWidget(self.voice_btn)
+        self.tools_menu = QMenu(self)
+        for a in (self.notes_action, self.activity_action, self.scope_action):
+            self.tools_menu.addAction(a)
+        self.tools_btn = QToolButton()
+        self.tools_btn.setObjectName("topMenu")
+        self.tools_btn.setText("Tools")
+        self.tools_btn.setToolTip("Notes, activity log and scope")
+        self.tools_btn.setMenu(self.tools_menu)
+        self.tools_btn.setPopupMode(QToolButton.InstantPopup)
+        self.tools_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        rl.addWidget(self.tools_btn)
+
+        # header: left ... right, with the logo and name floating in the exact middle
+        self.brand_box = self._brand_box()
+        header = CenteredHeader(left, self.brand_box, right)
+        tb.addWidget(header)
+
+        shell = Shell()
+        self.shell = shell
+        self.setCentralWidget(shell)
+        self.stack = QStackedWidget()
+        shell.lay.addWidget(self.stack)
+
+        # welcome page: logo, name and one long text box in the middle
+        welcome = QWidget()
+        welcome.setObjectName("root")
+        wl = QVBoxLayout(welcome)
+        wl.setContentsMargins(40, 20, 40, 40)
+        wl.setSpacing(0)
+        wl.addStretch(3)
+        big = QLabel()
+        if MARK_PATH.exists():
+            big.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(96, 96), self.devicePixelRatioF()))
+        big.setFixedSize(96, 96)
+        wl.addWidget(big, 0, Qt.AlignHCenter)
+        wl.addSpacing(14)
+        name = QLabel()
+        name.setObjectName("welcomeBrand")
+        set_wordmark(name, "SENTINEL", 30, 6)
+        wl.addWidget(name, 0, Qt.AlignHCenter)
+        wl.addSpacing(30)
+        holder = QWidget()
+        holder.setMaximumWidth(900)
+        holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.welcome_slot = QVBoxLayout(holder)
+        self.welcome_slot.setContentsMargins(0, 0, 0, 0)
+        hrow = QHBoxLayout()
+        hrow.addStretch(1)
+        hrow.addWidget(holder, 10)
+        hrow.addStretch(1)
+        wl.addLayout(hrow)
+        wl.addSpacing(8)
+        self.welcome_info = QLabel()
+        self.welcome_info.setObjectName("welcomeInfo")
+        self.welcome_info.setWordWrap(True)
+        self.welcome_info.setAlignment(Qt.AlignHCenter)
+        wl.addWidget(self.welcome_info)
+        wl.addStretch(4)
+        self.stack.addWidget(welcome)
+
+        # chat page: messages, input bar at the bottom
+        chatpage = QWidget()
+        chatpage.setObjectName("root")
+        cl = QVBoxLayout(chatpage)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        self.chat = ChatView()
+        cl.addWidget(self.chat, 1)
+        self.chat_slot = QVBoxLayout()
+        self.chat_slot.setContentsMargins(0, 0, 0, 0)
+        cl.addLayout(self.chat_slot)
+        self.stack.addWidget(chatpage)
+
+        bar = QWidget()
+        bar.setObjectName("root")
+        bl = QVBoxLayout(bar)
+        bl.setContentsMargins(20, 8, 20, 14)
+        bl.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.input = InputBox()
+        row.addWidget(self.input, 1)
+        col = QVBoxLayout()
+        col.setSpacing(6)
+        self.send_btn = QPushButton("Send")
+        self.send_btn.setObjectName("primary")
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.setToolTip("Kill switch: stops the reply, the running tool and speech")
+        col.addWidget(self.send_btn)
+        col.addWidget(self.stop_btn)
+        row.addLayout(col)
+        self.mic_btn = QPushButton("Mic")
+        self.mic_btn.setObjectName("mic")
+        self.mic_btn.setToolTip("Click to switch voice mode on or off. When voice mode is on, "
+                                "hold Mic (or Ctrl+Alt+Space) while you talk, then release.")
+        self.mic_btn.setFixedWidth(64)
+        row.addWidget(self.mic_btn)
+        bl.addLayout(row)
+        opts = QHBoxLayout()
+        self.speak_box = QCheckBox("Speak replies")
+        opts.addWidget(self.speak_box)
+        opts.addStretch(1)
+        hint = QLabel("Risky actions always ask you to type  confirm.")
+        hint.setStyleSheet(f"color:{FAINT}")
+        opts.addWidget(hint)
+        bl.addLayout(opts)
+        self.bar = bar
+
+        # chat list: hidden; slides in when the mouse touches the left edge of the window
+        edge = QWidget(shell)
+        edge.setObjectName("edge")
+        edge.setAttribute(Qt.WA_StyledBackground, True)
+        edge.setFixedWidth(4)
+        edge.setToolTip("Move the mouse to the left edge to see your chats")
+        shell.edge = edge
+        side = QWidget(shell)
+        side.setObjectName("sidebar")
+        side.setAttribute(Qt.WA_StyledBackground, True)
+        side.setFixedWidth(300)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(14, 16, 14, 12)
+        sl.setSpacing(10)
+        self.new_btn = QPushButton("+  New chat")
+        self.new_btn.setToolTip("Start a new chat (Ctrl+N)")
+        self.new_btn.setObjectName("primary")
+        self.del_btn = QPushButton()
+        self.del_btn.setObjectName("trash")
+        self.del_btn.setIcon(QIcon(str(ROOT / "gui" / "assets" / "trash.svg")))
+        self.del_btn.setIconSize(QSize(18, 18))
+        self.del_btn.setFixedWidth(44)
+        self.del_btn.setToolTip("Delete the selected chats (Delete key). Ctrl+click or Shift+click selects "
+                                "several. Right-click a chat to rename it.")
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.new_btn, 1)
+        top.addWidget(self.del_btn)
+        sl.addLayout(top)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search previous sessions...")
+        self.search.setClearButtonEnabled(True)
+        sl.addWidget(self.search)
+        self.sessions = QListWidget()
+        self.sessions.setWordWrap(True)
+        self.sessions.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sessions.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift+click: several chats
+        self.sessions.setToolTip("Click: open. Ctrl+click or Shift+click: select several. "
+                                 "F2: rename. Delete: delete the selected chats.")
+        sl.addWidget(self.sessions, 1)
+        side.hide()
+        self.side = side
+        shell.sidebar = side
+        self._welcome: bool | None = None
+        self._side_leave = 0
+        self.show_welcome(True)
+
+        sb = self.statusBar()
+        self.state_dot = QLabel()  # small circle that breathes while Sentinel is working
+        self.state_dot.setFixedSize(10, 10)
+        self.state_dot.setStyleSheet(f"background:{FAINT}; border-radius:5px;")
+        sb.addWidget(self.state_dot)
+        self.lbl_model = QLabel()
+        self.lbl_session = QLabel()
+        self.lbl_state = QLabel()
+        self.lbl_ollama = QLabel()
+        self.lbl_kali = QLabel()
+        for w in (self.lbl_model, self.lbl_session, self.lbl_state, self.lbl_ollama, self.lbl_kali):
+            sb.addWidget(w)
+        self._dot_pulse = Pulse(self.state_dot, lo=0.25, hi=1.0, dur=900)
+        self._mic_pulse = Pulse(self.mic_btn, lo=0.55, hi=1.0, dur=800)
+        self._lift_send = HoverLift(self.send_btn)        # soft glow on hover
+        self._lift_new = HoverLift(self.new_btn)
+        self._lift_del = HoverLift(self.del_btn, color=DANGER)
+
+        self.notes_dlg = NotesDialog(self)
+        self.activity_dlg = ActivityDialog(self)
+        self.scope_dlg = ScopeDialog(self)
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(250)
+
+    def _wire(self) -> None:
+        b = self.bridge
+        b.text.connect(self.on_text)
+        b.done.connect(self.on_done)
+        b.state.connect(self.on_state)
+        b.tool.connect(self.on_tool)
+        b.confirm.connect(self.on_confirm)
+        b.voice_text.connect(self.on_voice_text)
+        b.error.connect(self.show_error)
+        b.call.connect(lambda f: f())
+
+        self.engine.on_state = b.state.emit
+        self.engine.on_tool = b.tool.emit
+        self.engine.confirmer.set_handler(lambda prompt, reply: b.confirm.emit(prompt, reply))
+
+        self.send_btn.clicked.connect(self.submit)
+        self.input.submitted.connect(self.submit)
+        self.stop_btn.clicked.connect(self.stop)
+        self.new_btn.clicked.connect(self.new_session)
+        self.new_action.triggered.connect(self.new_session)
+        self.search.textChanged.connect(lambda _t: self._debounce.start())
+        self._debounce.timeout.connect(self.refresh_sessions)
+        self.sessions.itemClicked.connect(self.open_item)
+        self.sessions.customContextMenuRequested.connect(self.session_menu)
+        self.del_btn.clicked.connect(lambda: self.delete_items(self.selected_items()))
+        QShortcut(QKeySequence(Qt.Key_Delete), self.sessions, activated=lambda: self.delete_items(self.selected_items()),
+                  context=Qt.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key_F2), self.sessions, activated=lambda: self.rename_item(self.sessions.currentItem()),
+                  context=Qt.WidgetShortcut)
+        self.model_box.activated.connect(self.change_model)
+        self.mode_box.activated.connect(self.change_mode)
+        self.voice_action.toggled.connect(self.toggle_voice)
+        self.speak_box.toggled.connect(self.toggle_speak)
+        self.mic_btn.pressed.connect(self.mic_pressed)
+        self.mic_btn.released.connect(self.mic_released)
+        self.mic_btn.clicked.connect(self.mic_clicked)
+        self.notes_action.triggered.connect(lambda: self._show(self.notes_dlg))
+        self.activity_action.triggered.connect(lambda: self._show(self.activity_dlg))
+        self.scope_action.triggered.connect(lambda: self._show(self.scope_dlg))
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.show_sidebar(True), self.search.setFocus()))
+
+    @staticmethod
+    def _show(dlg: QDialog) -> None:
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    # ---- helpers
+    def run_bg(self, fn, ok, err=None) -> None:
+        """Run fn() in a thread; deliver ok(result) / err(exc) on the UI thread."""
+        import threading
+
+        def work() -> None:
+            try:
+                try:
+                    res = fn()
+                except Exception as e:  # noqa: BLE001
+                    self.bridge.call.emit(
+                        lambda e=e: (err or (lambda x: self.show_error(f"{type(x).__name__}: {x}")))(e))
+                    return
+                self.bridge.call.emit(lambda: ok(res))
+            except RuntimeError:  # window already destroyed
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_error(self, msg: str) -> None:
+        self.notify(msg, error=True)
+
+    def notify(self, msg: str, error: bool = False) -> None:
+        """A status line: under the text box on the welcome page, else in the chat."""
+        if self._welcome:
+            self.welcome_info.setStyleSheet(f"color: {DANGER if error else MUTED}")
+            self.welcome_info.setText(msg)
+        elif error:
+            self.chat.add_error(msg)
+        else:
+            self.chat.add_message("assistant", msg)
+
+    # ---- pages and the hover sidebar
+    def show_welcome(self, on: bool) -> None:
+        if self._welcome is on:
+            return
+        self._welcome = on
+        (self.welcome_slot if on else self.chat_slot).addWidget(self.bar)
+        self.stack.setCurrentIndex(0 if on else 1)
+        fade_in(self.stack.currentWidget(), dur=200)  # crossfade welcome <-> chat
+        self.brand_box.setVisible(not on)
+        if on:
+            self.welcome_info.setText("")
+        self.input.setFocus()
+
+    def show_sidebar(self, on: bool) -> None:
+        self._side_leave = 0
+        w, h = self.side.width(), self.shell.height()
+        if on:
+            if self.side.isVisible():
+                self.side.setGeometry(0, 0, w, h)
+                return
+            self.side.setGeometry(-w, 0, w, h)
+            self.side.show()
+            self.side.raise_()
+            slide_geometry(self.side, QRect(-w, 0, w, h), QRect(0, 0, w, h))
+        else:
+            if not self.side.isVisible():
+                return
+            slide_geometry(self.side, QRect(0, 0, w, h), QRect(-w, 0, w, h),
+                           on_finish=self.side.hide)
+
+    def _check_sidebar(self) -> None:
+        """Show the chat list when the mouse touches the left edge; hide it when the mouse leaves it."""
+        p = self.shell.mapFromGlobal(QCursor.pos())
+        if not self.side.isVisible():
+            if self.isActiveWindow() and self.shell.rect().contains(p) and p.x() <= 6:
+                self.show_sidebar(True)
+            return
+        busy_ui = QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None
+        if busy_ui or self.search.hasFocus() or self.side.geometry().adjusted(0, 0, 24, 0).contains(p):
+            self._side_leave = 0
+            return
+        self._side_leave += 1
+        if self._side_leave >= 4:  # about 0.3 s outside
+            self.show_sidebar(False)
+
+    def set_busy(self, busy: bool) -> None:
+        self.stop_btn.setEnabled(busy)
+        self.send_btn.setEnabled(not busy)
+        self.model_box.setEnabled(not busy)
+        self.mode_box.setEnabled(not busy)
+        self.new_btn.setEnabled(not busy)
+        self.new_action.setEnabled(not busy)
+        self.del_btn.setEnabled(not busy)
+
+    def update_status(self) -> None:
+        self.lbl_model.setText(f"Model: {self.engine.model_label()}  |  {MODE_LABELS.get(self.engine.mode, self.engine.mode)}")
+        self.lbl_session.setText(f"Session: {self.engine.session_id}")
+        label = STATE_LABELS.get(self._state, self._state)
+        if self._state == "listening" and self.engine.ptt_supported() and not self._ptt_used:
+            label = PTT_HINT
+        self.lbl_state.setText("State: " + label)
+        dot = {"idle": FAINT, "recording": DANGER}.get(self._state, ACCENT)
+        self.state_dot.setStyleSheet(f"background:{dot}; border-radius:5px;")
+        (self._dot_pulse.stop if self._state == "idle" else self._dot_pulse.start)()
+        (self._mic_pulse.start if self._state in ("listening", "recording") else self._mic_pulse.stop)()
+        self.lbl_ollama.setText("Ollama: reachable" if self._ollama_ok else "Ollama: not reachable")
+        self.lbl_ollama.setStyleSheet(f"color: {ACCENT if self._ollama_ok else DANGER}")
+        kali_txt = {"starting": "Kali: starting...", "ready": "Kali: ready", "failed": "Kali: not running"}
+        self.lbl_kali.setVisible(self.engine.mode == "kali" and self._kali in kali_txt)
+        self.lbl_kali.setText(kali_txt.get(self._kali, ""))
+        self.lbl_kali.setStyleSheet(f"color: {DANGER if self._kali == 'failed' else ACCENT}")
+
+    # ---- sessions
+    def refresh_sessions(self) -> None:
+        q = self.search.text().strip()
+        try:
+            rows = self.engine.search_sessions(q)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Session search failed: {e}")
+            return
+        self.sessions.clear()
+        cur = self.engine.session_id
+        for r in rows:
+            from html import escape
+            sub = r["date"] + (f"  -  {r['snippet']}" if r.get("snippet") else "")
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, r["id"])
+            it.setData(Qt.UserRole + 1, r["title"])
+            it.setSizeHint(QSize(0, 56))
+            self.sessions.addItem(it)
+            title = r["title"] if len(r["title"]) < 46 else r["title"][:45] + "..."
+            lab = QLabel(f"<div style='font-size:10.5pt'>{escape(title)}</div>"
+                         f"<div style='font-size:8.5pt;color:{FAINT}'>{escape(sub[:70])}</div>")
+            lab.setTextFormat(Qt.RichText)
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+            lab.setContentsMargins(10, 2, 8, 2)
+            lab.setStyleSheet("background: transparent;")
+            self.sessions.setItemWidget(it, lab)
+            if r["id"] == cur:
+                self.sessions.setCurrentItem(it)
+
+    def new_session(self) -> None:
+        if self.engine.busy:
+            return
+        try:
+            self.engine.new_session()
+        except Exception as e:  # noqa: BLE001
+            self.show_error(str(e))
+            return
+        self.chat.clear()
+        self._assistant = None
+        self.show_welcome(True)
+        self.refresh_sessions()
+        self.update_status()
+        it = self.sessions.currentItem()
+        if it is not None:
+            flash_item(self.sessions, it)  # highlight the just-created chat
+        self.input.setFocus()
+
+    def selected_items(self) -> list[QListWidgetItem]:
+        items = self.sessions.selectedItems()
+        if not items and self.sessions.currentItem() is not None:
+            items = [self.sessions.currentItem()]
+        return items
+
+    def session_menu(self, pos) -> None:
+        item = self.sessions.itemAt(pos)
+        if item is None:
+            return
+        if not item.isSelected():  # right-click outside the selection: act on this chat only
+            self.sessions.clearSelection()
+            item.setSelected(True)
+            self.sessions.setCurrentItem(item)
+        sel = self.selected_items()
+        m = QMenu(self)
+        if len(sel) == 1:
+            m.addAction("Open", lambda: self.open_item(item, force=True))
+            m.addAction("Rename...", lambda: self.rename_item(item))
+            m.addSeparator()
+            m.addAction("Delete chat...", lambda: self.delete_items([item]))
+        else:
+            m.addAction(f"Delete {len(sel)} chats...", lambda: self.delete_items(sel))
+        m.addSeparator()
+        m.addAction("Select all", self.sessions.selectAll)
+        m.exec(self.sessions.viewport().mapToGlobal(pos))
+
+    def rename_item(self, item: QListWidgetItem | None) -> None:
+        if item is None:
+            return
+        from PySide6.QtWidgets import QInputDialog
+        old = item.data(Qt.UserRole + 1) or ""
+        text, ok = QInputDialog.getText(self, "Rename chat", "New name:", QLineEdit.Normal,
+                                        "" if old == "(new chat)" else old)
+        if not ok:
+            return
+        try:
+            self.engine.rename_session(item.data(Qt.UserRole), text)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot rename chat: {e}")
+            return
+        self.refresh_sessions()
+
+    def confirm_delete(self, title) -> bool:
+        """title: one chat title (str) or the titles of several chats (list)."""
+        many = isinstance(title, list)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Delete chats" if many else "Delete chat")
+        if many:
+            shown = "\n".join(f"- {t}" for t in title[:8]) + (f"\n... and {len(title) - 8} more" if len(title) > 8 else "")
+            box.setText(f"Delete these {len(title)} chats?\n\n{shown}")
+        else:
+            box.setText(f"Delete the chat \"{title}\"?")
+        box.setInformativeText("All their messages are deleted. You cannot undo this.\n"
+                               "Tool runs stay in the activity log." if many else
+                               "All its messages are deleted. You cannot undo this.\n"
+                               "Tool runs stay in the activity log.")
+        yes = box.addButton("Delete", QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def delete_item(self, item: QListWidgetItem | None) -> None:
+        self.delete_items([item] if item is not None else [])
+
+    def delete_items(self, items: list[QListWidgetItem]) -> None:
+        """Delete one or more chats after one confirmation."""
+        if not items:
+            self.show_error("Select a chat in the list first.")
+            return
+        if self.engine.busy:
+            self.show_error("A reply is running. Press Stop first.")
+            return
+        sids = [it.data(Qt.UserRole) for it in items]
+        titles = [it.data(Qt.UserRole + 1) or "this chat" for it in items]
+        if not self.confirm_delete(titles[0] if len(titles) == 1 else titles):
+            return
+        was_open = self.engine.session_id in sids
+        try:
+            self.engine.delete_sessions(sids)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot delete: {e}")
+            return
+        if was_open:
+            self.chat.clear()
+            self._assistant = None
+            self.show_welcome(True)
+            self.notify("Chat deleted." if len(sids) == 1 else f"{len(sids)} chats deleted.")
+        self.refresh_sessions()
+        self.update_status()
+
+    def open_item(self, item: QListWidgetItem, force: bool = False) -> None:
+        if not force and QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            return  # Ctrl/Shift+click selects several chats; it does not open one
+        sid = item.data(Qt.UserRole)
+        if sid == self.engine.session_id:
+            return
+        if self.engine.busy:
+            self.show_error("A reply is running. Press Stop first.")
+            self.refresh_sessions()
+            return
+        try:
+            self.engine.open_session(sid)
+            msgs = self.engine.load_messages(sid)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot open session: {e}")
+            return
+        self.chat.clear()
+        self._assistant = None
+        self.show_welcome(False)
+        self.show_sidebar(False)
+        for m in msgs:
+            if m["role"] == "tool":
+                self.chat.add_tool_line("tool: " + m["text"])
+            else:
+                self.chat.add_message(m["role"], m["text"])
+        for b in self.chat.bubbles:
+            b.flush()
+        self.update_status()
+
+    # ---- models
+    def refresh_models(self) -> None:
+        def ok(res) -> None:
+            names, reachable = res
+            self._ollama_ok = reachable
+            self._installed = names if reachable else None
+            self.fill_models()
+            self.update_status()
+
+        self.run_bg(self.engine.list_models, ok, lambda e: None)
+
+    def fill_models(self) -> None:
+        """Model drop-down from llm.choices. Models that do not work in this mode, or are not installed, are greyed out."""
+        box = self.model_box
+        choices = self.engine.model_choices(getattr(self, "_installed", None))
+        allowed = [c["label"] for c in choices if c["allowed"]]
+        box.blockSignals(True)
+        box.clear()
+        for c in choices:
+            box.addItem(c["label"], c["name"])
+            i = box.count() - 1
+            tip = c["name"]
+            if not c["allowed"]:
+                tip = f"Does not work in {MODE_LABELS.get(self.engine.mode, self.engine.mode)}. Use {', '.join(allowed)}."
+            elif not c["installed"]:
+                tip = f"Not installed in Ollama. Run: ollama pull {c['name']}"
+            box.setItemData(i, tip, Qt.ToolTipRole)
+            if not (c["allowed"] and c["installed"]):
+                box.model().item(i).setEnabled(False)
+        if box.findData(self.engine.model) < 0:  # e.g. --model NAME outside the list
+            box.addItem(self.engine.model_label(), self.engine.model)
+        box.setCurrentIndex(box.findData(self.engine.model))
+        box.blockSignals(False)
+
+    def change_model(self, _idx: int) -> None:
+        name = self.model_box.currentData() or self.model_box.currentText()
+        if name == self.engine.model:
+            return
+        try:
+            self.engine.set_model(name)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot switch model: {e}")
+            self.model_box.setCurrentIndex(self.model_box.findData(self.engine.model))
+            return
+        self.update_status()
+
+    def change_mode(self, _idx: int) -> None:
+        name = self.mode_box.currentData()
+        if name == self.engine.mode:
+            return
+        try:
+            self.engine.set_mode(name)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot switch mode: {e}")
+            self.mode_box.setCurrentIndex(self.mode_box.findData(self.engine.mode))
+            return
+        self.fill_models()
+        msg = f"Switched to {MODE_LABELS[name]}. " + MODE_HELP[name]
+        if name == "kali":
+            msg += f" Model: {self.engine.model_label()}."
+        self.notify(msg)
+        if name == "kali":
+            self.start_kali()
+        self.update_status()
+
+    def start_kali(self) -> None:
+        """Kali mode: start the Kali box (and lab targets, per tools.kali.autostart) in the background."""
+        if self._kali == "starting":
+            return
+        self._kali = "starting"
+        self.update_status()
+        call = self.bridge.call.emit
+
+        def status(msg: str) -> None:
+            call(lambda: self.notify(msg))
+
+        def done(ok: bool, msg: str) -> None:
+            def ui() -> None:
+                self._kali = "ready" if ok else "failed"
+                if ok:
+                    self.notify(msg)
+                else:
+                    self.show_error(msg)
+                self.update_status()
+            call(ui)
+
+        self.engine.ensure_kali(status, done)
+
+    # ---- sending
+    def submit(self) -> None:
+        text = self.input.toPlainText().strip()
+        if not text or self.engine.busy:
+            return
+        self.input.clear()
+        self.send_text(text)
+
+    def send_text(self, text: str) -> None:
+        self.show_welcome(False)
+        self.chat.add_message("user", text)
+        self._assistant = self.chat.add_message("assistant", "")
+        self._assistant.set_text("")
+        self._turn_text = ""
+        try:
+            self.engine.send(text, self.bridge.text.emit, self.bridge.done.emit)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(str(e))
+            return
+        self.set_busy(True)
+
+    def on_text(self, chunk: str) -> None:
+        if self._assistant is None:
+            self._assistant = self.chat.add_message("assistant", "")
+        self._turn_text += chunk
+        self._assistant.append(chunk)
+
+    def on_tool(self, phase: str, name: str, args) -> None:
+        if phase == "start":
+            from gui.engine import _compact_args
+            self.chat.add_tool_line(f"tool: {name}({_compact_args(args)})")
+            # next assistant text goes into a fresh bubble after the tool line
+            if self._assistant is not None and not self._assistant.raw.strip():
+                self._assistant.stop_typing()
+                self._assistant.setVisible(False)
+            self._assistant = None
+
+    def on_done(self, reply) -> None:
+        a = self._assistant
+        if a is not None:
+            a.flush()
+        if LLM_FAIL_MARK in self._turn_text or reply is None:
+            msg = self._turn_text.strip() or "The turn failed."
+            if a is not None and a.raw == self._turn_text:
+                a.setVisible(False)
+            self.chat.add_error(msg)
+        elif a is not None and not a.raw.strip():
+            a.setVisible(False)
+        self._assistant = None
+        self.set_busy(False)
+        self.refresh_sessions()
+        self.update_status()
+
+    def stop(self) -> None:
+        self.engine.stop()
+        if self._confirm_dialog is not None:
+            self._confirm_dialog.reject()
+
+    # ---- state / confirm
+    def on_state(self, state: str) -> None:
+        if state == "listening" and self._ptt_used:
+            state = "recording"  # a late engine update must not hide an active recording
+        self._state = state
+        self.update_status()
+
+    def on_confirm(self, prompt: str, reply) -> None:
+        dlg = ConfirmDialog(prompt, self)
+        self._confirm_dialog = dlg
+        self.engine.set_confirming(True)
+        try:
+            dlg.exec()
+        finally:
+            self._confirm_dialog = None
+            self.engine.set_confirming(False)
+        reply(dlg.answer)
+
+    # ---- voice
+    def toggle_voice(self, on: bool) -> None:
+        if on:
+            self.engine.start_voice(self.bridge.voice_text.emit, self.bridge.error.emit)
+            self.speak_box.blockSignals(True)
+            self.speak_box.setChecked(True)
+            self.speak_box.blockSignals(False)
+        else:
+            self.engine.stop_voice()
+        self.mic_btn.setChecked(on)
+
+    def on_voice_text(self, text: str) -> None:
+        if self.engine.busy:
+            return
+        self.send_text(text)
+
+    def toggle_speak(self, on: bool) -> None:
+        if not on:
+            self.engine.speak_replies = False
+            return
+        self.speak_box.setEnabled(False)
+
+        def ok(_r) -> None:
+            self.speak_box.setEnabled(True)
+
+        def err(e: Exception) -> None:
+            self.speak_box.setEnabled(True)
+            self.speak_box.blockSignals(True)
+            self.speak_box.setChecked(False)
+            self.speak_box.blockSignals(False)
+            self.show_error(f"Cannot start text-to-speech: {type(e).__name__}: {e}")
+
+        self.run_bg(lambda: self.engine.set_speak(True), ok, err)
+
+    def mic_pressed(self) -> None:
+        self._ptt_used = bool(self.engine.voice_active and self.engine.ptt_supported() and self.engine.ptt_press())
+        if self._ptt_used:
+            self.on_state("recording")
+
+    def mic_released(self) -> None:
+        if self._ptt_used:
+            self.engine.ptt_release()
+            self.on_state("transcribing")
+
+    def mic_clicked(self) -> None:
+        if self._ptt_used:
+            self._ptt_used = False
+            return
+        if self.engine.voice_active and not self.engine.voice_ready:
+            return  # speech models still load: do not switch voice off
+        self.voice_action.setChecked(not self.voice_action.isChecked())
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        """In-app push-to-talk: hold Ctrl+Alt+Space while this window is active."""
+        t = ev.type()
+        if t in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() == Qt.Key_Space and self.isActiveWindow():
+            if ev.isAutoRepeat():
+                return self._ptt_key
+            if t == QEvent.KeyPress:
+                mods = ev.modifiers()
+                if mods & Qt.ControlModifier and mods & Qt.AltModifier:
+                    self._ptt_key = True
+                    if not self.engine.voice_active:
+                        self.voice_action.setChecked(True)  # first press turns voice mode on
+                    elif self.engine.voice_ready:
+                        self.mic_pressed()
+                        self.mic_btn.setDown(self._ptt_used)
+                    return True
+            elif self._ptt_key:
+                self._ptt_key = False
+                self.mic_btn.setDown(False)
+                self.mic_released()
+                self._ptt_used = False
+                return True
+        return super().eventFilter(obj, ev)
+
+    def closeEvent(self, ev) -> None:  # noqa: N802
+        QApplication.instance().removeEventFilter(self)
+        try:
+            self.engine.stop_voice()
+            self.engine.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        super().closeEvent(ev)
+
+
+# ------------------------------------------------------------------ entry
+def load_brand_font() -> str:
+    """Register the bundled wordmark font; fall back to the UI font when it is missing."""
+    global BRAND_FONT
+    if BRAND_FONT_FILE.exists():
+        fid = QFontDatabase.addApplicationFont(str(BRAND_FONT_FILE))
+        fams = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+        if fams:
+            BRAND_FONT = fams[0]
+            return BRAND_FONT
+    BRAND_FONT = "Fira Sans"
+    return BRAND_FONT
+
+
+def make_app(argv: list[str] | None = None) -> QApplication:
+    app = QApplication.instance() or QApplication(argv or sys.argv)
+    load_brand_font()
+    app.setApplicationName(APP_ID)
+    app.setApplicationDisplayName("Sentinel")
+    app.setDesktopFileName(APP_ID)
+    app.setStyle("Fusion")  # do not inherit the dark system theme (KDE/Nord) in unstyled widgets
+    pal = QPalette()
+    for role, col in ((QPalette.Window, BG), (QPalette.Base, BG), (QPalette.AlternateBase, SURFACE),
+                      (QPalette.Button, BG), (QPalette.WindowText, TEXT), (QPalette.Text, TEXT),
+                      (QPalette.ButtonText, TEXT), (QPalette.ToolTipBase, ACCENT), (QPalette.ToolTipText, ON_ACCENT),
+                      (QPalette.Highlight, ACCENT), (QPalette.HighlightedText, ON_ACCENT),
+                      (QPalette.PlaceholderText, FAINT), (QPalette.Link, ACCENT)):
+        pal.setColor(role, QColor(col))
+    app.setPalette(pal)
+    app.setStyleSheet(build_qss())
+    if ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(ICON_PATH)))
+    return app
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Sentinel desktop GUI")
+    ap.add_argument("--voice", action="store_true", help="start with voice mode on")
+    ap.add_argument("--model", help="override llm.model")
+    ap.add_argument("--mode", choices=list(MODE_LABELS), help=f"regular | kali (default: {START_MODE})")
+    ap.add_argument("--config", help="path to config.yaml")
+    a, qt_args = ap.parse_known_args(argv if argv is not None else sys.argv[1:])
+    os.chdir(ROOT)
+    app = make_app([sys.argv[0], *qt_args])
+    try:
+        from gui.engine import create_engine
+        engine = create_engine(a.config, a.model, mode=a.mode or START_MODE)
+    except Exception as e:  # noqa: BLE001
+        QMessageBox.critical(None, "Sentinel", f"Cannot start the engine:\n{type(e).__name__}: {e}")
+        return 1
+    win = MainWindow(engine, start_voice=a.voice)
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
