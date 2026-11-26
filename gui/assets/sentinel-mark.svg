@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Sentinel logo mark (no background card; for use inside the app): an original guardian-robot head. Wide, flat-topped helmet; face plate; visor eyes; mouth slot. -->
+  <defs>
+    <clipPath id="card"><rect width="256" height="256" rx="56"/></clipPath>
+    <linearGradient id="helm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5c6470"/>
+      <stop offset="1" stop-color="#23272d"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8ebef"/>
+      <stop offset="1" stop-color="#a9b0bb"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff3b4a" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#ff3b4a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g>
+    <!-- helmet: wide; rounded at the top and the bottom, a thin black margin above and below -->
+    <path d="M22 72 C22 38 40 12 76 8 H180 C216 12 234 38 234 72 V184 C234 218 216 244 180 248 H76 C40 244 22 218 22 184 Z" fill="url(#helm)"/>
+    <!-- face plate -->
+    <path d="M54 46 H202 V172 C202 198 182 216 156 216 H100 C74 216 54 198 54 172 Z" fill="url(#face)"/>
+    <!-- brow -->
+    <rect x="48" y="40" width="160" height="18" fill="#1c1f24"/>
+    <!-- visor: dark band, two glowing eye slits -->
+    <ellipse cx="128" cy="110" rx="90" ry="28" fill="url(#glow)"/>
+    <path d="M64 98 H192 L184 122 H72 Z" fill="#1c1f24"/>
+    <path d="M74 102 H122 L120 118 H79 Z" fill="#ff3b4a"/>
+    <path d="M182 102 H134 L136 118 H177 Z" fill="#ff3b4a"/>
+    <!-- mouth slot -->
+    <rect x="94" y="168" width="68" height="12" rx="6" fill="#1c1f24"/>
+  </g>
+</svg>
