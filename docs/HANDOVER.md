@@ -109,6 +109,7 @@ Stop, errors and the confirm dialog. In-app logo: `gui/assets/sentinel-mark.svg`
   the VM app starts in Kali mode, Regular mode is greyed out, only Sentinel Heretic can be chosen.
 - Window size: at most 80% x 85% of the screen, centred (`MainWindow._fit_to_screen`). VM: 1024 x 650 on 1280 x 800.
 - New icon `gui/assets/sentinel.svg`: original guardian-robot head (steel helmet, red visor eyes, mouth grille).
+- Icon replaced by the robot mark from `gui/logo.py` in Sentinel blue (old design kept as `sentinel-old-head.svg`); the in-app logo recolours per model (`gui/theme.py`).
   Old shield icon kept as `gui/assets/sentinel-old-shield.svg`.
 
 ### Voice in the app
