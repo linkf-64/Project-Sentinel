@@ -104,11 +104,12 @@ def run_voice_loop(cfg: dict[str, Any], session_id: str | None, Session, console
 
             t = threading.Thread(target=worker, daemon=True)
             t.start()
-            tts.speak_stream(chunks)
+            tts.speak_stream(chunks, ack=True)
             t.join()
-            first_audio = tts.last_timing.get("first_audio")
-            lat = f"{first_audio - t_heard:.2f}s after transcription" if first_audio else "n/a"
-            console.print(f"\n[dim]first audio: {lat}[/dim]")
+            lt = tts.last_timing
+            f = lambda t: f"{t - t_heard:.2f}s" if t else "n/a"  # noqa: E731
+            console.print(f"\n[dim]after transcription: first sound {f(lt.get('first_audio'))}, "
+                          f"answer {f(lt.get('first_answer_audio'))}[/dim]")
     except KeyboardInterrupt:
         console.print("\n[dim]bye[/dim]")
     finally:

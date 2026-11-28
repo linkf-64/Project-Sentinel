@@ -40,6 +40,7 @@ class Env:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     cfg = load_config()
+    cfg["tools"]["kali"]["backend"] = "docker"  # tool tests use the container backend
     cfg["tools"]["audit_log"] = str(tmp_path / "audit.jsonl")
     e = Env()
     e.cfg, e.tmp = cfg, tmp_path

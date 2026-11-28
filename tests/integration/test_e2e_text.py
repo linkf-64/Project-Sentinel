@@ -35,6 +35,8 @@ def call(name, **args):
 @pytest.fixture
 def cfg(tmp_path):
     c = load_config()
+    c["agent"]["mode"] = "kali"  # these tests drive the scan tools
+    c["tools"]["kali"]["backend"] = "docker"
     c["tools"]["audit_log"] = str(tmp_path / "audit.jsonl")
     c["memory"]["history_db"] = str(tmp_path / "h.sqlite3")
     c["memory"]["index_dir"] = str(tmp_path / "index")

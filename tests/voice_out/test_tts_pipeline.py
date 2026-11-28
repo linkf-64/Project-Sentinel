@@ -132,3 +132,54 @@ def test_piper_smoke_wav(tmp_path, piper_tts):
         data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     assert dur > 2.0
     assert np.abs(data).max() > 1000
+
+
+ACK_CFG = {"voice": {"ack": {"enabled": True, "phrases": ["On it.", "One moment."]}}}
+
+
+class AckTTS(FakeTTS):
+    def __init__(self, sink, cfg=ACK_CFG, **kw):
+        super().__init__(sink, **kw)
+        _BaseTTS.__init__(self, cfg, sink)
+        self.synthed = []
+
+
+def test_ack_plays_first_and_before_slow_answer():
+    sink = FakeSink(realtime=False)
+    tts = AckTTS(sink)
+    tts.prepare_acks()
+    assert tts.synthed == ["On it.", "One moment."]
+
+    def gen():
+        time.sleep(0.4)          # slow model: no text for 0.4 s
+        yield "The answer. "
+
+    t0 = time.monotonic()
+    tts.speak_stream(gen(), ack=True)
+    assert [int(c[0]) for c in sink.chunks] == [1, 3]       # ack audio (index 1) first, then the answer
+    assert sink.played[0][0] - t0 < 0.2                     # ack does not wait for the model
+    t = tts.last_timing
+    assert t["first_audio"] < t["first_answer_audio"]
+
+
+def test_ack_rotates_and_is_off_by_default():
+    sink = FakeSink(realtime=False)
+    tts = AckTTS(sink)
+    tts.prepare_acks()
+    tts.speak_stream(iter(["A."]), ack=True)
+    tts.speak_stream(iter(["B."]), ack=True)
+    assert [int(c[0]) for c in sink.chunks] == [1, 3, 2, 4]  # "On it.", A, "One moment.", B
+    sink2 = FakeSink(realtime=False)
+    tts2 = AckTTS(sink2)
+    tts2.prepare_acks()
+    tts2.speak_stream(iter(["C."]))                          # ack not asked for
+    assert [int(c[0]) for c in sink2.chunks] == [3]
+
+
+def test_ack_disabled_in_config():
+    sink = FakeSink(realtime=False)
+    tts = AckTTS(sink, cfg={"voice": {"ack": {"enabled": False, "phrases": ["On it."]}}})
+    tts.warmup()
+    assert "On it." not in tts.synthed
+    tts.speak_stream(iter(["D."]), ack=True)
+    assert len(sink.chunks) == 1

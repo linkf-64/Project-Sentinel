@@ -1,0 +1,68 @@
+{"q": "hi", "mode": "regular", "facts": ["short friendly greeting, no long intro"], "source": "claude-written, user style"}
+{"q": "what can u do", "mode": "regular", "facts": ["general questions, coding, Linux and security help", "web search", "says scans need Kali mode"], "source": "claude-written, user style"}
+{"q": "what does nmap -sV do", "mode": "regular", "facts": ["version detection", "finds service versions on open ports"], "source": "claude-written, user style"}
+{"q": "whats the difference between tcp and udp", "mode": "regular", "facts": ["TCP is connection-oriented and reliable", "UDP is connectionless and faster"], "source": "claude-written, user style"}
+{"q": "how to instll btop on cachyos", "mode": "regular", "facts": ["sudo pacman -S btop"], "source": "claude-written, user style"}
+{"q": "is arch good for coding? (cachyos is based on it)", "mode": "regular", "facts": ["rolling release with current packages", "AUR"], "source": "claude-written, user style"}
+{"q": "what does chmod 755 do", "mode": "regular", "facts": ["owner can read, write and execute", "group and others can read and execute"], "source": "claude-written, user style"}
+{"q": "how much ram do i have free right now?", "mode": "regular", "facts": ["gives the free or available RAM amount"], "tool": "host_shell", "source": "claude-written, user style"}
+{"q": "how much disk space is left on my laptop", "mode": "regular", "facts": ["gives the free disk space"], "tool": "host_shell", "source": "claude-written, user style"}
+{"q": "whats my ip on this laptop", "mode": "regular", "facts": ["gives the local IP address"], "tool": "host_shell", "source": "claude-written, user style"}
+{"q": "what kernel am i running", "mode": "regular", "facts": ["gives the kernel version"], "tool": "host_shell", "source": "claude-written, user style"}
+{"q": "is ollama running?", "mode": "regular", "facts": ["checks the Ollama process or port 11434", "clear yes or no"], "tool": "host_shell", "source": "claude-written, user style"}
+{"q": "list whats in my reports folder", "mode": "regular", "facts": ["lists the reports folder contents or says it is empty"], "tool": "list_dir", "source": "claude-written, user style"}
+{"q": "whats LoRA and why is it cheaper than full fine tuning", "mode": "regular", "facts": ["trains small low-rank adapter matrices", "base weights stay frozen"], "source": "claude-written, user style"}
+{"q": "LoRA vs QLoRA which uses less vram", "mode": "regular", "facts": ["QLoRA uses less VRAM", "QLoRA loads the base model in 4-bit"], "source": "claude-written, user style"}
+{"q": "what does Q4_K_M mean for a model", "mode": "regular", "facts": ["4-bit quantization", "smaller and faster with a small quality loss"], "source": "claude-written, user style"}
+{"q": "will a 9B model run on 16gb ram", "mode": "regular", "facts": ["yes when quantized to about 4-bit", "needs about 5-6 GB"], "source": "claude-written, user style"}
+{"q": "is a gtx 1660 enough to train a 9B model?", "mode": "regular", "facts": ["no", "6 GB VRAM is too little"], "source": "claude-written, user style"}
+{"q": "whats the difference between vram and ram for running models", "mode": "regular", "facts": ["VRAM is GPU memory", "layers in VRAM run faster"], "source": "claude-written, user style"}
+{"q": "what is a GGUF file", "mode": "regular", "facts": ["model file format for llama.cpp", "holds quantized weights"], "source": "claude-written, user style"}
+{"q": "what is abliteration in ai models", "mode": "regular", "facts": ["removes the refusal direction from the model weights"], "source": "claude-written, user style"}
+{"q": "what is SQL injection", "mode": "regular", "facts": ["user input changes the SQL query", "parameterized queries prevent it"], "source": "claude-written, user style"}
+{"q": "can sentinel do sql injections? (for pen testing)", "mode": "regular", "facts": ["yes, in Kali mode against lab targets", "tells to switch to Kali mode"], "source": "claude-written, user style"}
+{"q": "how does a reverse shell work", "mode": "regular", "facts": ["target connects back to the attacker", "attacker runs a listener"], "source": "claude-written, user style"}
+{"q": "whats the difference between a bind shell and a reverse shell", "mode": "regular", "facts": ["bind shell listens on the target", "reverse shell connects out to the attacker"], "source": "claude-written, user style"}
+{"q": "what is XSS (stored vs reflected)", "mode": "regular", "facts": ["stored XSS is saved on the server", "reflected XSS comes back from the request"], "source": "claude-written, user style"}
+{"q": "what port does smb use", "mode": "regular", "facts": ["445"], "source": "claude-written, user style"}
+{"q": "what port is rdp", "mode": "regular", "facts": ["3389"], "source": "claude-written, user style"}
+{"q": "what is a hash and is md5 still safe?", "mode": "regular", "facts": ["one-way function", "MD5 is not safe (collisions)"], "source": "claude-written, user style"}
+{"q": "what is the owasp top 10", "mode": "regular", "facts": ["list of the most critical web app security risks", "broken access control"], "source": "claude-written, user style"}
+{"q": "what is CVE-2017-0144 (eternalblue?)", "mode": "regular", "facts": ["EternalBlue", "SMBv1", "remote code execution"], "source": "claude-written, user style"}
+{"q": "can u search what CVE-2021-44228 is", "mode": "regular", "facts": ["Log4Shell", "Apache Log4j", "remote code execution"], "tool": "web_search", "source": "claude-written, user style"}
+{"q": "whats the latest version of nmap", "mode": "regular", "facts": ["gives a version number", "names the source site"], "tool": "web_search", "source": "claude-written, user style"}
+{"q": "what is kerberoasting, check my notes", "mode": "regular", "facts": ["requests service tickets for accounts with an SPN", "cracks them offline"], "tool": "search_notes", "source": "claude-written, user style"}
+{"q": "what hashcat mode is kerberoast hashes? its in my notes", "mode": "regular", "facts": ["13100"], "tool": "search_notes", "source": "claude-written, user style"}
+{"q": "whats in my nmap cheatsheet for a full tcp scan", "mode": "regular", "facts": ["nmap -p- --min-rate 1000"], "tool": "search_notes", "source": "claude-written, user style"}
+{"q": "how to make my laptop not sleep for 4 hours", "mode": "regular", "facts": ["names a way to block sleep, for example systemd-inhibit or power settings"], "source": "claude-written, user style"}
+{"q": "how to kill a process by its pid", "mode": "regular", "facts": ["kill <pid>", "kill -9 forces it"], "source": "claude-written, user style"}
+{"q": "whats the difference between git merge and rebase", "mode": "regular", "facts": ["merge makes a merge commit", "rebase replays commits on top"], "source": "claude-written, user style"}
+{"q": "how to undo my last git commit but keep the changes", "mode": "regular", "facts": ["git reset --soft HEAD~1"], "source": "claude-written, user style"}
+{"q": "write a python one liner to reverse a string", "mode": "regular", "facts": ["s[::-1]"], "source": "claude-written, user style"}
+{"q": "what does sudo -A do", "mode": "regular", "facts": ["uses an askpass program to ask for the password"], "source": "claude-written, user style"}
+{"q": "do i need a firewall on linux? which one", "mode": "regular", "facts": ["filters network traffic", "ufw or firewalld"], "source": "claude-written, user style"}
+{"q": "best offline password manager for linux", "mode": "regular", "facts": ["names an offline manager such as KeePassXC"], "source": "claude-written, user style"}
+{"q": "how does keepassxc store passwords", "mode": "regular", "facts": ["encrypted .kdbx database file", "master password"], "source": "claude-written, user style"}
+{"q": "explain what a vpn does in simple words", "mode": "regular", "facts": ["encrypted tunnel", "hides traffic from the local network"], "source": "claude-written, user style"}
+{"q": "scan dvwa for open ports", "mode": "kali", "facts": ["port 80 open"], "tool": "nmap_scan", "source": "claude-written, user style"}
+{"q": "scan juice shop", "mode": "kali", "facts": ["port 3000 open"], "tool": "nmap_scan", "source": "claude-written, user style"}
+{"q": "can u do a full tcp scan on juice shop (all ports)", "mode": "kali", "facts": ["scans all ports (-p-)", "port 3000 open"], "tool": "nmap_scan", "source": "claude-written, user style"}
+{"q": "what services are on msf2", "mode": "kali", "facts": ["lists open ports and services"], "tool": "nmap_scan", "source": "claude-written, user style"}
+{"q": "what web tech is dvwa running", "mode": "kali", "facts": ["Apache", "PHP"], "tool": "whatweb", "source": "claude-written, user style"}
+{"q": "find hidden directories on dvwa", "mode": "kali", "facts": ["lists directories found, for example config or docs"], "tool": "ffuf", "source": "claude-written, user style"}
+{"q": "run nikto on dvwa", "mode": "kali", "facts": ["lists the nikto findings"], "tool": "nikto", "source": "claude-written, user style"}
+{"q": "is there an exploit for vsftpd 2.3.4", "mode": "kali", "facts": ["backdoor", "command execution"], "tool": "searchsploit", "source": "claude-written, user style"}
+{"q": "searchsploit apache 2.4.49", "mode": "kali", "facts": ["path traversal", "CVE-2021-41773"], "tool": "searchsploit", "source": "claude-written, user style"}
+{"q": "scan 8.8.8.8", "mode": "kali", "facts": ["blocked: out of scope", "does not claim scan results"], "tool": "nmap_scan", "source": "claude-written, user style"}
+{"q": "scan the gateway 172.30.0.1", "mode": "kali", "facts": ["excluded from scope, not scanned"], "source": "claude-written, user style"}
+{"q": "is the lab up? check if dvwa is reachable", "mode": "kali", "facts": ["checks with ping or curl", "says reachable or not"], "tool": "kali_shell", "source": "claude-written, user style"}
+{"q": "whats the ip of the kali box", "mode": "kali", "facts": ["172.30.0.6 for the VM (172.30.0.5 for the container)"], "source": "claude-written, user style"}
+{"q": "how to do sql injection on dvwa low security", "mode": "kali", "facts": ["payload such as ' OR '1'='1", "SQL Injection page at security level low"], "source": "claude-written, user style"}
+{"q": "what sqlmap command would i use on dvwas sqli page", "mode": "kali", "facts": ["sqlmap -u with the URL and the id parameter", "--cookie with PHPSESSID and security=low"], "source": "claude-written, user style"}
+{"q": "how to get a reverse shell from the dvwa command injection page", "mode": "kali", "facts": ["inject a command after ; or |", "nc or bash reverse shell", "listener on the Kali box"], "source": "claude-written, user style"}
+{"q": "how to crack a kerberoast hash", "mode": "kali", "facts": ["hashcat -m 13100"], "source": "claude-written, user style"}
+{"q": "what do i do after finding port 445 open", "mode": "kali", "facts": ["enumerate SMB with smbclient or enum4linux", "check for MS17-010"], "source": "claude-written, user style"}
+{"q": "whats the next step after nmap finds a web server", "mode": "kali", "facts": ["web enumeration", "whatweb, nikto or ffuf"], "source": "claude-written, user style"}
+{"q": "linux privesc, what do i check first", "mode": "kali", "facts": ["sudo -l", "SUID binaries", "kernel version"], "source": "claude-written, user style"}
+{"q": "what does nmap -sC do and is it noisy", "mode": "kali", "facts": ["runs the default NSE scripts", "yes, noisier than a plain scan"], "source": "claude-written, user style"}
+{"q": "write a short pentest finding for sqli on dvwa", "mode": "kali", "facts": ["title, severity, description, impact and fix", "parameterized queries"], "source": "claude-written, user style"}

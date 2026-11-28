@@ -1,0 +1,29 @@
+# Local SearXNG metasearch for Sentinel's web_search tool.
+#   docker compose -f docker/searxng/docker-compose.yml up -d
+# Listens only on 127.0.0.1:8888. It has its own network with internet access;
+# it is NOT on the isolated lab network (sentinel-lab).
+name: sentinel-search
+
+services:
+  searxng:
+    image: searxng/searxng:2026.11.9-57ff753ad   # pinned; check https://hub.docker.com/r/searxng/searxng/tags
+    container_name: sentinel-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    env_file:
+      - .env                                     # SEARXNG_SECRET, made by scripts/setup.sh (not in git)
+    environment:
+      SEARXNG_BASE_URL: "http://127.0.0.1:8888/"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    networks: [web]
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "1"}
+
+networks:
+  web:
+    name: sentinel-web

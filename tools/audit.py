@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core.config import resolve
 
-MAX_OUT = 4000
+MAX_OUT = 65536  # full tool output for reports and finetune.convert_audit (4000 cut nmap -sV XML)
 _locks: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
 

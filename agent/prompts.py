@@ -16,8 +16,53 @@ Available tools:
 """
 
 
+MODES = ("regular", "kali")
+
+
+def mode_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Settings of the current agent mode (agent.mode in agent.modes), or {} when modes are not set."""
+    a = cfg["agent"]
+    return (a.get("modes") or {}).get(a.get("mode") or "", {})
+
+
 def load_system_prompt(cfg: dict[str, Any]) -> str:
-    return resolve(cfg["agent"]["system_prompt_file"]).read_text().strip()
+    f = mode_cfg(cfg).get("system_prompt_file") or cfg["agent"]["system_prompt_file"]
+    return resolve(f).read_text().strip()
+
+
+def quick_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    """agent.quick ("quick answers" skill) when it is enabled, else {}. Applies to every model and mode."""
+    q = cfg.get("agent", {}).get("quick") or {}
+    return q if q.get("enabled") else {}
+
+
+def skill_file(cfg: dict[str, Any]) -> str | None:
+    """Skill file for the current model: agent.quick.model_prompt_files[model] if set and present,
+    else agent.quick.prompt_file. Model names match with or without ":latest"."""
+    q = quick_cfg(cfg)
+    model = str(cfg.get("llm", {}).get("model") or "").removesuffix(":latest")
+    per_model = {str(k).removesuffix(":latest"): v for k, v in (q.get("model_prompt_files") or {}).items()}
+    f = per_model.get(model)
+    if f and resolve(f).is_file():
+        return f
+    return q.get("prompt_file")
+
+
+def with_skills(system_prompt: str, cfg: dict[str, Any]) -> str:
+    """Add the enabled skill text (see skill_file) to the end of the system prompt."""
+    f = skill_file(cfg)
+    if not f:
+        return system_prompt
+    text = resolve(f).read_text().strip()
+    return f"{system_prompt}\n\n{text}" if text and text not in system_prompt else system_prompt
+
+
+def select_tools(cfg: dict[str, Any], tools: list) -> list:
+    """Keep only the tools that the current mode allows ("all" or missing = every tool)."""
+    allowed = mode_cfg(cfg).get("tools", "all")
+    if allowed == "all":
+        return list(tools)
+    return [t for t in tools if t.name in set(allowed)]
 
 
 def tool_block(tool_schemas: list[dict]) -> str:

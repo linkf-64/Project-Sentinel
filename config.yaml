@@ -4,18 +4,38 @@
 llm:
   base_url: "http://127.0.0.1:11434/v1"   # Ollama; llama-server: :8080/v1; vLLM: :8000/v1
   api_key: "local"                        # ignored by local servers
-  model: "hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"  # bake-off winner; alt: qwen3.5:9b
+  model: "sentinel-ft"  # LoRA fine-tune (eval 2026-11-24); base: hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M
   api_key_env: null                       # e.g. "OPENROUTER_API_KEY" for a cloud endpoint
   extra_body: {"think": false, "reasoning_effort": "none"}   # disable Qwen thinking. Ollama /v1 ignores "think" alone; reasoning_effort does it
   temperature: 0.4
   max_tokens: 1024
   timeout_s: 600                         # first request on the iGPU processes ~3k prompt tokens
   tool_calling: "auto"                    # auto | native | json_fallback
+  choices:                                # the app's model drop-down; modes = where the model may be used
+    - {label: "Qwen 3.5 9B", name: "qwen3.5:9b", modes: [regular]}
+    - {label: "Sentinel", name: "sentinel-ft", modes: [regular]}
+    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali]}
 
 agent:
   max_steps: 8
+  quick:                                  # "quick answers" skill: stops overthinking for every model and mode
+    enabled: true
+    prompt_file: "agent/skills/quick_answers.txt"   # added to the end of the system prompt
+    model_prompt_files:                   # per-model skill (SkillOpt output); other models use prompt_file
+      "qwen3.5:9b": "agent/skills/quick_answers.qwen3.5-9b.txt"   # SkillOpt 2026-11-27: test 15.2 s -> 8.1 s, soft 0.55 -> 0.61
+      "sentinel-ft-heretic": "agent/skills/quick_answers.sentinel-ft-heretic.txt"   # SkillOpt 2026-11-28: test soft 0.55 -> 0.64, better Kali answers
+    tool_rounds: 3                        # after this many tool rounds the model must answer (no more tools); 0 = no limit
+    max_think_chars: 400                  # hidden <think>/reasoning text allowed before the reply restarts with thinking off
   max_tool_output_chars: 6000             # truncation before feeding back to the model
-  system_prompt_file: "agent/system_prompt.txt"
+  system_prompt_file: "agent/system_prompt.txt"   # used when `mode` is not in `modes`
+  mode: "regular"                         # regular | kali  (the desktop app can switch; CLI: --mode)
+  modes:
+    kali:                                 # pentest copilot: Kali container, lab, scan tools
+      system_prompt_file: "agent/system_prompt.txt"
+      tools: "all"
+    regular:                              # general assistant: no Kali, no network tools
+      system_prompt_file: "agent/system_prompt_regular.txt"
+      tools: ["host_shell", "read_file", "write_file", "list_dir", "search_notes", "web_search", "fetch_page"]
 
 voice:
   input_device: null                      # null = system default
@@ -39,12 +59,16 @@ voice:
     compute_type: "auto"
     language: "en"
   tts:
-    engine: "piper"                       # piper | kokoro
+    engine: "kokoro"                      # kokoro (natural, ~0.3 RTF on CPU) | piper (faster, more robotic)
     piper_voice: "en_US-lessac-medium"
     voice_dir: "models/piper"
-    kokoro_voice: "af_heart"
+    kokoro_dir: "models/kokoro"           # kokoro-v1.0.onnx + voices-v1.0.bin (kokoro-onnx model-files-v1.1)
+    kokoro_voice: "am_michael"            # male: am_michael | am_fenrir | am_puck | bm_george (British)
     speed: 1.0
     barge_in: true
+  ack:                                    # short pre-made phrase played at once after a spoken question
+    enabled: true
+    phrases: ["On it.", "One moment.", "Let me check."]
 
 tools:
   shell:
@@ -57,7 +81,27 @@ tools:
   kali:
     container: "sentinel-kali"
     network: "sentinel-lab"
+    compose_file: "docker/docker-compose.yml"
+    autostart: "kali"                     # Kali mode starts: all (Kali + lab targets) | kali (Kali only) | off
+    backend: "vm"                         # vm: your libvirt Kali VM, tools over SSH | docker: container above
+    vm:
+      name: "kali-linux"                  # virsh -c qemu:///system list --all
+      libvirt_uri: "qemu:///system"
+      user: "linkkali"                    # login user in the VM
+      ssh_key: "~/.ssh/sentinel_kali"     # its .pub must be in the VM user's ~/.ssh/authorized_keys
+      known_hosts: "~/.ssh/sentinel_kali_known_hosts"
+      host: "auto"                        # auto = the VM's NAT DHCP lease; or a fixed IP / hostname
+      lab_ip: "172.30.0.6"                # the VM's second NIC on the lab bridge br-sentinel
+      open_console: true                  # Kali mode opens the VM window in Virtual Machine Manager
   scope_file: "scope.yaml"
+  internet:                               # read-only web_search + fetch_page (public sites only, audited)
+    enabled: true
+    engine: "searxng"                     # searxng (local, docker/searxng) | duckduckgo (direct; often bot-blocked)
+    searxng_url: "http://127.0.0.1:8888"  # start: docker compose -f docker/searxng/docker-compose.yml up -d
+    max_results: 5
+    timeout_s: 15
+    max_page_chars: 6000
+    max_download_bytes: 2000000
   audit_log: "logs/audit.jsonl"
 
 memory:

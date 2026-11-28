@@ -37,3 +37,12 @@ def test_scrub_is_deterministic_and_idempotent():
 def test_finding_never_contains_value_and_has_line():
     (f,) = find_secrets(f"x\ny {AWS}")
     assert f.line == 2 and AWS not in f.describe()
+
+
+def test_no_false_positive_on_hyphenated_words_and_arns():
+    from finetune.secrets import find_secrets
+    assert find_secrets("Use banned-password lists and breached-password checks at sign-up.") == []
+    assert find_secrets('"Resource": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:prod/app/db-*"') == []
+    # real cases still found
+    assert find_secrets("mysql -u root --password=Hunter2024 db")
+    assert find_secrets("secret: s3cr3tValue99")

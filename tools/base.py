@@ -47,9 +47,14 @@ def kill_job(job: "KaliArgv") -> None:
     """Kill the in-container process group of a kali job: TERM, then KILL after ~1s."""
     script = (f'p=$(cat {job.pidfile} 2>/dev/null) || exit 0; kill -TERM -- -"$p"; sleep 1; '
               f'kill -KILL -- -"$p"; rm -f {job.pidfile}')
+    if job.ssh_prefix:
+        argv = job.ssh_prefix + [shlex.join(["bash", "-c", script])]
+    elif job.container:
+        argv = ["docker", "exec", job.container, "bash", "-c", script]
+    else:  # local backend: Sentinel runs inside the Kali machine
+        argv = ["bash", "-c", script]
     try:
-        subprocess.run(["docker", "exec", job.container, "bash", "-c", script],
-                       capture_output=True, timeout=10, start_new_session=True)
+        subprocess.run(argv, capture_output=True, timeout=10, start_new_session=True)
     except Exception:
         pass
 
@@ -188,15 +193,27 @@ class Plan:
 
 
 class KaliArgv(list):
-    """argv for a command in the Kali container; remembers how to kill it in-container."""
+    """argv for a command in the Kali box (container or VM); remembers how to kill it there."""
     container: str = ""
     pidfile: str = ""
+    ssh_prefix: list[str] | None = None  # set for the VM backend
 
 
 def kali_argv(cfg: dict, shell_cmd: str) -> list[str]:
-    c = cfg["tools"]["kali"]["container"]
+    k = cfg["tools"]["kali"]
     pidfile = f"/tmp/sentinel-{uuid.uuid4().hex}.pid"
     wrapper = f'echo $$ > {pidfile}; bash -lc "$1"; rc=$?; rm -f {pidfile}; exit $rc'
+    if k.get("backend", "docker") == "local":  # Sentinel itself runs on Kali: no container, no SSH
+        a = KaliArgv(["setsid", "-w", "bash", "-c", wrapper, "_", shell_cmd])
+        a.pidfile = pidfile
+        return a
+    if k.get("backend", "docker") == "vm":
+        from .kali_box import ssh_prefix
+        pre = ssh_prefix(cfg)
+        a = KaliArgv(pre + [shlex.join(["setsid", "-w", "bash", "-c", wrapper, "_", shell_cmd])])
+        a.ssh_prefix, a.pidfile = pre, pidfile
+        return a
+    c = k["container"]
     a = KaliArgv(["docker", "exec", c, "setsid", "-w", "bash", "-c", wrapper, "_", shell_cmd])
     a.container, a.pidfile = c, pidfile
     return a

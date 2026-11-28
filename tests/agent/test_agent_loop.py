@@ -347,3 +347,140 @@ def test_empty_reply_without_tools():
     got = []
     assert a.run("hi", got.append) == "I have no answer for that."
     assert got == ["I have no answer for that."] and len(llm.calls) == 1
+
+
+def test_pre_tool_sentence_is_ended_for_tts():
+    from voice.text_clean import SentenceSplitter
+    a, _, _ = mk([[{"content": "Searching my notes."}, call("x")], [{"content": "Your notes say yes."}]])
+    sp, spoken = SentenceSplitter(), []
+    a.run("go", lambda c: spoken.extend(sp.feed(c)))
+    assert spoken[0] == "Searching my notes."   # released before the tool runs, not merged with the answer
+    stored = [m for m in a.messages if m["role"] == "assistant"][0]
+    assert "\n" not in (stored.get("content") or "")   # the break is for TTS only, not in history
+
+
+def test_no_extra_break_without_pre_tool_text():
+    a, _, _ = mk([[call("x")], [{"content": "Done."}]])
+    got = []
+    a.run("go", got.append)
+    assert got == ["Done."]
+
+
+# ---------------------------------------------------------------- "quick answers" skill (agent.quick)
+from agent.loop import TOOL_BUDGET_NOTE  # noqa: E402
+from agent.prompts import with_skills  # noqa: E402
+from core.config import load_config  # noqa: E402
+
+
+def qcfg(tool_rounds=0, max_think_chars=0, enabled=True, prompt_file=None):
+    c = cfg()
+    c["agent"]["quick"] = {"enabled": enabled, "prompt_file": prompt_file,
+                           "tool_rounds": tool_rounds, "max_think_chars": max_think_chars}
+    return c
+
+
+def test_quick_skill_text_added_to_system_prompt(tmp_path):
+    f = tmp_path / "q.txt"
+    f.write_text("Answer at once.\n")
+    a = Agent(FakeLLM([[{"content": "ok"}]]), [EchoTool()], qcfg(prompt_file=str(f)), system_prompt="SYS")
+    assert a.system["content"] == "SYS\n\nAnswer at once."
+    assert with_skills("SYS", qcfg(prompt_file=str(f), enabled=False)) == "SYS"
+
+
+def test_quick_skill_on_for_every_model_and_mode():
+    c = load_config()
+    q = c["agent"]["quick"]
+    assert q["enabled"] and q["tool_rounds"] > 0 and q["max_think_chars"] > 0
+    for mode in ("regular", "kali"):
+        c["agent"]["mode"] = mode
+        a = Agent(FakeLLM([]), [EchoTool()], c)
+        assert "quick answers" in a.system["content"]
+
+
+def test_tool_budget_forces_answer():
+    script = [[call("1", id="a")], [call("2", id="b")], [{"content": "Done."}]]
+    llm = FakeLLM(script)
+    tool = EchoTool()
+    a = Agent(llm, [tool], qcfg(tool_rounds=2), system_prompt="SYS")
+    assert a.run("go", lambda _: None) == "Done."
+    assert len(tool.ran) == 2
+    assert [t is None for _, t in llm.calls] == [False, False, True]  # last call: no tools offered
+    assert llm.calls[-1][0][-1] == {"role": "user", "content": TOOL_BUDGET_NOTE}
+
+
+def test_tool_budget_ignores_late_tool_call():
+    script = [[call("1", id="a")], [call("2", id="b")]]
+    tool = EchoTool()
+    a = Agent(FakeLLM(script), [tool], qcfg(tool_rounds=1), system_prompt="SYS")
+    out = a.run("go", lambda _: None)
+    assert len(tool.ran) == 1 and "echoed" in out
+
+
+def test_no_tool_budget_by_default():
+    script = [[call(str(i), id=f"c{i}")] for i in range(4)] + [[{"content": "end"}]]
+    tool = EchoTool()
+    a = Agent(FakeLLM(script), [tool], cfg(), system_prompt="SYS")
+    assert a.run("go", lambda _: None) == "end" and len(tool.ran) == 4
+
+
+class SeqOpenAI:
+    """Each create() call returns the next chunk list."""
+
+    def __init__(self, *runs):
+        self.runs, self.kwargs = list(runs), []
+        self.chat = NS(completions=NS(create=self._create))
+
+    def _create(self, **kw):
+        self.kwargs.append(kw)
+        return iter(self.runs.pop(0))
+
+
+def quick_llm(*runs, budget=20):
+    c = {"llm": {"base_url": "x", "model": "m", "extra_body": {"temperature_x": 1}},
+         "agent": {"quick": {"enabled": True, "max_think_chars": budget}}}
+    f = SeqOpenAI(*runs)
+    return OpenAICompatLLM(c, client=f), f
+
+
+def test_overthinking_restarts_with_thinking_off():
+    long_think = [_chunk("<think>"), _chunk("x" * 15), _chunk("y" * 15), _chunk("never shown")]
+    llm, f = quick_llm(long_think, [_chunk("Short answer.")])
+    msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "q"}]
+    text, _ = collect(llm.chat(msgs, None))
+    assert text == "Short answer." and llm.think_restarts == 1
+    retry = f.kwargs[1]
+    assert retry["extra_body"] == {"temperature_x": 1, "think": False, "reasoning_effort": "none"}
+    assert retry["messages"][0]["content"].startswith("SYS") and "Do not reason" in retry["messages"][0]["content"]
+    assert msgs[0]["content"] == "SYS"  # the caller's messages are not changed
+
+
+def test_reasoning_field_counts_as_thinking():
+    run = [NS(choices=[NS(delta=NS(content=None, tool_calls=None, reasoning="r" * 30))])]
+    llm, f = quick_llm(run, [_chunk("Hi.")])
+    assert collect(llm.chat([{"role": "user", "content": "q"}], None))[0] == "Hi."
+    assert f.kwargs[1]["messages"][0]["role"] == "system"
+
+
+def test_short_thinking_is_allowed():
+    llm, f = quick_llm([_chunk("<think>ok</think>"), _chunk("Answer.")])
+    assert collect(llm.chat([], None))[0] == "Answer." and len(f.kwargs) == 1
+
+
+def test_thinking_after_answer_stops_stream():
+    llm, f = quick_llm([_chunk("Yes. "), _chunk("<think>" + "z" * 40), _chunk("more")])
+    assert collect(llm.chat([], None))[0] == "Yes. " and len(f.kwargs) == 1
+
+
+def test_per_model_skill_file(tmp_path):
+    from agent.prompts import skill_file
+    base, own = tmp_path / "base.txt", tmp_path / "own.txt"
+    base.write_text("BASE")
+    own.write_text("OWN")
+    c = qcfg(prompt_file=str(base))
+    c["agent"]["quick"]["model_prompt_files"] = {"sentinel-ft:latest": str(own), "qwen3.5:9b": str(tmp_path / "gone.txt")}
+    c["llm"]["model"] = "sentinel-ft"
+    assert skill_file(c) == str(own)
+    c["llm"]["model"] = "qwen3.5:9b"            # file missing: fall back to the shared skill
+    assert skill_file(c) == str(base)
+    c["llm"]["model"] = "sentinel-ft-heretic"   # no entry: shared skill
+    assert with_skills("SYS", c) == "SYS\n\nBASE"

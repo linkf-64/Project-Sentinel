@@ -7,6 +7,7 @@
 #   BASE_MODEL=<repo>    override finetune.backends.cuda.base_model (for example Qwen/Qwen3.5-9B)
 #   TORCH_INDEX_URL=...  for example https://download.pytorch.org/whl/cu128 when the default torch wheel does not match the driver
 #   QUANT=Q4_K_M         override finetune.export.cuda.quant
+#   TRAIN_CONFIG=<yaml>  extra settings merged over finetune: (for example finetune/cloud/lora-48gb.yaml = LoRA bf16)
 # No account, key or token is needed: the base model repos are public.
 set -euo pipefail
 
@@ -22,6 +23,17 @@ if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi -L >/dev/null 2>&1; t
   exit 1
 fi
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+if [ -n "${TRAIN_CONFIG:-}" ]; then
+  [ -f "$TRAIN_CONFIG" ] || { echo "error: TRAIN_CONFIG file $TRAIN_CONFIG not found" >&2; exit 1; }
+  if grep -Eq '^[[:space:]]*load_in_4bit:[[:space:]]*false' "$TRAIN_CONFIG"; then
+    VRAM_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    if [ "${VRAM_MIB:-0}" -lt 40000 ]; then
+      echo "error: $TRAIN_CONFIG is LoRA in bf16 and needs a 48 GB GPU; this GPU has ${VRAM_MIB} MiB." >&2
+      echo "       Stop the pod now, or run without TRAIN_CONFIG for QLoRA." >&2
+      exit 1
+    fi
+  fi
+fi
 
 if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   say "1/5 install dependencies"
@@ -57,11 +69,13 @@ done
 
 say "4/5 train (cuda)"
 TRAIN_ARGS=(--backend cuda)
+[ -n "${TRAIN_CONFIG:-}" ] && TRAIN_ARGS+=(--config "$TRAIN_CONFIG")
 [ -n "${BASE_MODEL:-}" ] && TRAIN_ARGS+=(--base-model "$BASE_MODEL")
 "$PY" -m finetune.train "${TRAIN_ARGS[@]}"
 
 say "5/5 export (merge, GGUF, quantize, Modelfile)"
 EXPORT_ARGS=(--backend cuda --fetch-llama-cpp)
+[ -n "${TRAIN_CONFIG:-}" ] && EXPORT_ARGS+=(--config "$TRAIN_CONFIG")
 [ -n "${QUANT:-}" ] && EXPORT_ARGS+=(--quant "$QUANT")
 "$PY" -m finetune.export "${EXPORT_ARGS[@]}"
 

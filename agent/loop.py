@@ -6,13 +6,15 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from agent.prompts import load_system_prompt, with_tools
+from agent.prompts import load_system_prompt, quick_cfg, with_skills, with_tools
 from core.interfaces import LLM, Tool, ToolResult
 
 NUDGE = ("[system note] Summarize the tool results above for the user in two or three "
          "spoken sentences, then suggest the next step.")
 NO_ANSWER_MSG = "I have no answer for that."
 MAX_STEPS_MSG = "I stopped because I reached the maximum number of steps."
+TOOL_BUDGET_NOTE = ("[system note] The tool budget for this question is used up. Do not call more tools. "
+                    "Answer the user now from the results above, in two or three spoken sentences.")
 
 
 class Agent:
@@ -26,6 +28,8 @@ class Agent:
         self.fallback = cfg["llm"].get("tool_calling", "auto") == "json_fallback"
         self.schemas = [t.schema for t in tools]
         sp = system_prompt if system_prompt is not None else load_system_prompt(cfg)
+        sp = with_skills(sp, cfg)
+        self.tool_rounds = int(quick_cfg(cfg).get("tool_rounds") or 0)  # 0 = no limit
         if self.fallback and self.schemas:
             sp = with_tools(sp, self.schemas)
         self.system = {"role": "system", "content": sp}
@@ -84,13 +88,18 @@ class Agent:
         self.messages.append({"role": "user", "content": user_text})
         spoken: list[str] = []
         self._summaries = []
-        ran_tools = nudged = False
+        ran_tools = nudged = capped = False
+        rounds = 0
 
         for _ in range(self.max_steps):
             if cancelled():
                 return "".join(spoken)
             text, calls = "", []
-            stream = self.llm.chat(self._payload(), None if self.fallback else (self.schemas or None), True)
+            if self.tool_rounds and rounds >= self.tool_rounds and not capped:
+                capped = True  # "quick answers" skill: stop the tool loop, make the model answer
+                self.messages.append({"role": "user", "content": TOOL_BUDGET_NOTE})
+            tools = None if (self.fallback or capped) else (self.schemas or None)
+            stream = self.llm.chat(self._payload(), tools, True)
             for delta in stream:
                 if cancelled():
                     close = getattr(stream, "close", None)
@@ -104,13 +113,20 @@ class Agent:
                     spoken.append(delta["content"])
                     on_text(delta["content"])
                 if delta.get("tool_calls"):
+                    if not calls and text.strip() and not text.endswith("\n"):
+                        # End the pre-tool sentence now, so TTS speaks it while the tool runs
+                        # (the splitter otherwise waits for the next character after ".").
+                        spoken.append("\n")
+                        on_text("\n")
                     calls.extend(delta["tool_calls"])
 
+            if calls and capped:
+                calls = []  # the model asked for a tool after the budget: ignore it (json_fallback text calls)
             if not calls:
                 if text.strip():
                     self.messages.append({"role": "assistant", "content": text})
                     return "".join(spoken)
-                if ran_tools and not nudged:
+                if ran_tools and not nudged and not capped:
                     nudged = True
                     self.messages.append({"role": "user", "content": NUDGE})
                     continue
@@ -124,6 +140,7 @@ class Agent:
                 on_text(text)
                 return "".join(spoken)
             ran_tools = True
+            rounds += 1
 
             self._append_calls(text, calls)
             for i, call in enumerate(calls):

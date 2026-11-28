@@ -22,6 +22,7 @@ class ThinkStripper:
     def __init__(self) -> None:
         self.buf = ""
         self.inside = False
+        self.dropped = 0  # characters of thinking text removed so far
 
     def feed(self, text: str) -> str:
         self.buf += text
@@ -31,8 +32,10 @@ class ThinkStripper:
                 i = self.buf.find(THINK_CLOSE)
                 if i < 0:
                     keep = _partial_suffix(self.buf, THINK_CLOSE)
+                    self.dropped += len(self.buf) - keep
                     self.buf = self.buf[len(self.buf) - keep:] if keep else ""
                     break
+                self.dropped += i
                 self.buf = self.buf[i + len(THINK_CLOSE):].lstrip("\n")
                 self.inside = False
             else:
@@ -51,6 +54,14 @@ class ThinkStripper:
         rest = "" if self.inside else self.buf
         self.buf = ""
         return rest
+
+
+class ThinkOverflow(Exception):
+    """The model thought for longer than agent.quick.max_think_chars before it said anything."""
+
+
+NO_THINK_BODY = {"think": False, "reasoning_effort": "none"}
+NO_THINK_NOTE = "Answer directly now. Do not reason step by step."
 
 
 def _partial_suffix(s: str, token: str) -> int:
@@ -215,6 +226,10 @@ class OpenAICompatLLM:
         self.max_tokens = c.get("max_tokens", 1024)
         self.mode = c.get("tool_calling", "auto")
         self.extra_body = c.get("extra_body") or None
+        quick = (cfg.get("agent") or {}).get("quick") or {}
+        # "quick answers" skill: limit hidden thinking (0/None = no limit)
+        self.think_budget = int(quick.get("max_think_chars") or 0) if quick.get("enabled") else 0
+        self.think_restarts = 0  # how many replies restarted because of too much thinking
         key = c.get("api_key", "local")
         if c.get("api_key_env"):
             key = os.environ.get(c["api_key_env"], key)
@@ -225,24 +240,44 @@ class OpenAICompatLLM:
                             timeout=c.get("timeout_s", 120), max_retries=0)
         self.client = client
 
-    def _kwargs(self, messages, tools, stream):
+    def _kwargs(self, messages, tools, stream, extra_body=None):
         kw: dict[str, Any] = dict(model=self.model, messages=messages, stream=stream,
                                   temperature=self.temperature, max_tokens=self.max_tokens)
         if tools and self.mode != "json_fallback":
             kw["tools"] = tools
-        if self.extra_body:
-            kw["extra_body"] = self.extra_body
+        body = extra_body if extra_body is not None else self.extra_body
+        if body:
+            kw["extra_body"] = body
         return kw
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
              stream: bool = True) -> Iterator[dict]:
-        kw = self._kwargs(messages, tools, stream)
+        if not self.think_budget:
+            yield from self._chat_once(messages, tools, stream)
+            return
+        try:
+            yield from self._chat_once(messages, tools, stream, budget=self.think_budget)
+        except ThinkOverflow:
+            # The model started to overthink before it said anything: restart once with thinking forced off.
+            self.think_restarts += 1
+            msgs = [dict(m) for m in messages]
+            if msgs and msgs[0].get("role") == "system":
+                msgs[0]["content"] = f"{msgs[0].get('content') or ''}\n\n{NO_THINK_NOTE}"
+            else:
+                msgs.insert(0, {"role": "system", "content": NO_THINK_NOTE})
+            yield from self._chat_once(msgs, tools, stream, extra_body={**(self.extra_body or {}), **NO_THINK_BODY})
+
+    def _chat_once(self, messages: list[dict], tools: list[dict] | None, stream: bool = True,
+                   extra_body: dict | None = None, budget: int = 0) -> Iterator[dict]:
+        kw = self._kwargs(messages, tools, stream, extra_body)
         resp = self.client.chat.completions.create(**kw)
         fallback = self.mode in ("json_fallback", "auto") and bool(tools)
         think = ThinkStripper()
         hold = _Holdback(self.mode == "json_fallback") if fallback else None
         acc: dict[int, dict] = {}
         full_text = ""
+        reasoning = 0   # characters in a separate reasoning field (Ollama "reasoning", vLLM "reasoning_content")
+        said = False    # True after the first visible text or tool call
 
         def process(text: str) -> str:
             nonlocal full_text
@@ -258,11 +293,22 @@ class OpenAICompatLLM:
             d = getattr(choice, "delta", None) if stream else getattr(choice, "message", None)
             if d is None:
                 continue
+            r = getattr(d, "reasoning", None) or getattr(d, "reasoning_content", None)
+            if isinstance(r, str):
+                reasoning += len(r)
             text = getattr(d, "content", None)
             if text:
                 out = process(text)
                 if out:
+                    said = True
                     yield {"content": out}
+            if budget and think.dropped + reasoning > budget:
+                close = getattr(resp, "close", None)
+                if close:
+                    close()
+                if not said and not acc:
+                    raise ThinkOverflow
+                break  # thinking after the answer started: keep what was said, stop here
             for tc in getattr(d, "tool_calls", None) or []:
                 idx = getattr(tc, "index", None)
                 if idx is None:

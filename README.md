@@ -96,6 +96,26 @@ Sentinel also asks you to confirm these actions:
 
 **WARNING:** Do not add your home network or other networks to `scope.yaml` unless you own them or have written permission to test them.
 
+## Internet
+
+Sentinel has 2 read-only internet tools, in both modes:
+
+| Tool | What it does |
+|---|---|
+| `web_search` | Searches the web through a local SearXNG server (`127.0.0.1:8888`). |
+| `fetch_page` | Reads one public web page. It cannot reach the lab, your LAN or your computer. |
+
+Start or stop the search server:
+
+```sh
+docker compose -f docker/searxng/docker-compose.yml up -d
+docker compose -f docker/searxng/docker-compose.yml down
+```
+
+Web text goes to the model as untrusted data. Every request goes to `logs/audit.jsonl`.
+To switch internet access off, set `tools.internet.enabled: false` in `config.yaml`.
+The lab network stays isolated: SearXNG has its own network (`sentinel-web`).
+
 ## Lab
 
 The lab has Kali, DVWA, OWASP Juice Shop and Metasploitable 2. They are on an isolated Docker network. This network has no internet and no access to your home network.
@@ -157,6 +177,26 @@ All settings are in `config.yaml`. You do not change code.
 | `docs/` | Hardware report, model bake-off, lab guide |
 | `scripts/` | Setup, audit viewer, bake-off, TTS demo |
 | `tests/` | Tests (`uv run pytest`) |
+
+## Desktop GUI
+
+A PySide6 window with chat, session search, model selector, notes search, activity log, scope view and voice mode.
+
+```sh
+uv run python -m gui.app                       # model from config.yaml
+uv run python -m gui.app --model sentinel-ft-heretic
+uv run python -m gui.app --voice               # start with voice mode on
+```
+
+Install the launcher (KDE menu and Desktop icon "Sentinel"; it starts with voice mode on, and text chat works too):
+
+```sh
+scripts/install_desktop.sh      # writes ~/.local/share/applications/*.desktop and copies them to ~/Desktop
+scripts/uninstall_desktop.sh    # removes them
+```
+
+Risky actions open a red confirmation dialog. Only the exact word `confirm` approves. The Stop button is the kill switch.
+Voice mode needs a microphone. In push-to-talk mode, hold the Mic button or Ctrl+Alt+Space to talk.
 
 ## Tests
 

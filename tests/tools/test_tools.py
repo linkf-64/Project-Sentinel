@@ -169,16 +169,19 @@ def test_audit_allowed_and_blocked(env):
         assert k in lines[0]
 
 
+from tools import audit as audit_mod  # noqa: E402
+
+
 def test_audit_truncation_and_threads(env):
     def w():
         for _ in range(20):
             env.audit.log(tool="t", args={}, risk="read", scope="x", confirmed=None, command="c",
-                          exit_code=0, duration_s=0, output="x" * 5000)
+                          exit_code=0, duration_s=0, output="x" * (audit_mod.MAX_OUT + 1000))
     ts = [threading.Thread(target=w) for _ in range(4)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     L = env.audit_lines()
-    assert len(L) == 80 and len(L[0]["output"]) == 4000
+    assert len(L) == 80 and len(L[0]["output"]) == audit_mod.MAX_OUT
 
 
 # ---- abort

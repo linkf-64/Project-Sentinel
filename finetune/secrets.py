@@ -19,9 +19,9 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     ("bearer-token", re.compile(r"(?i)\bbearer\s+(?P<secret>[A-Za-z0-9_\-\.=]{20,})")),
     ("url-credentials", re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<secret>[^\s/@]+)@")),
-    ("password-flag", re.compile(r"(?i)(?:--?pass(?:word)?|sshpass\s+-p)[= ]\s*(?P<secret>'[^']+'|\"[^\"]+\"|[^\s'\"-][^\s'\"]*)")),
+    ("password-flag", re.compile(r"(?i)(?:(?<![\w-])--?pass(?:word)?|sshpass\s+-p)[= ]\s*(?P<secret>'[^']+'|\"[^\"]+\"|[^\s'\"-][^\s'\"]*)")),
     ("credential-assignment", re.compile(
-        r"(?i)\b(?:password|passwd|pwd|secret|api[_\-]?key|apikey|access[_\-]?token|auth[_\-]?token|token|client[_\-]?secret)"
+        r"(?i)(?<!:)\b(?:password|passwd|pwd|secret|api[_\-]?key|apikey|access[_\-]?token|auth[_\-]?token|token|client[_\-]?secret)"
         r"['\"]?\s*[=:]\s*['\"]?(?P<secret>[^\s'\"<>$`{}()\[\],;]{6,})")),
 ]
 

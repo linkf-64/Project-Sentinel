@@ -237,7 +237,7 @@ Behavior:
 |---|---|---|
 | 0 | Hardware report + model choice | I've approved the model; it's pulled and answers via `/v1/chat/completions` |
 | 1 | Text chat CLI | `python main.py --text` holds a multi-turn conversation with streaming |
-| 2 | Voice loop | Wake word → reply audio starts in **< 2.5 s** on my hardware; barge-in works |
+| 2 | Voice loop | Wake word → first sound (pre-made ack phrase) in **< 2.5 s** and answer audio in **< 5 s** on my hardware (revised 2026-11-26; was < 2.5 s for the answer); barge-in works |
 | 3 | Tools | "Scan the lab web server" runs nmap in the Kali container, parses the results, and speaks a summary; an out-of-scope IP is blocked |
 | 4 | Lab | `docker compose up` brings up the targets; the assistant can enumerate DVWA end-to-end |
 | 5 | Memory/RAG | "What did my notes say about Kerberoasting?" returns cited snippets |

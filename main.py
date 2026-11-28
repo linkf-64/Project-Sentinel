@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from agent.loop import Agent
+from agent.prompts import MODES, select_tools
 from core.config import load_config
 from llm.client import OpenAICompatLLM
 from memory.history import History
@@ -61,7 +62,7 @@ class Session:
         self.history = history
         self.sid = session_id or history.new_session()
         prior = history.load(self.sid) if session_id else []
-        tools = registry.build_tools(cfg, confirmer) + [SearchNotesTool(cfg=cfg)]
+        tools = select_tools(cfg, registry.build_tools(cfg, confirmer) + [SearchNotesTool(cfg=cfg)])
         self.agent = Agent(OpenAICompatLLM(cfg), tools, cfg, history=prior)
         self.cancel = threading.Event()
 
@@ -93,7 +94,8 @@ def run_text(cfg: dict, speak: bool, session_id: str | None) -> None:
         tts = make_tts(cfg)
         tts.warmup()
     sess = Session(cfg, TypedConfirmer(), History(cfg=cfg), session_id)
-    console.print(f"[bold green]Sentinel[/] (text mode) model={cfg['llm']['model']} session={sess.sid}")
+    console.print(f"[bold green]Sentinel[/] (text, {cfg['agent'].get('mode', 'kali')} mode) "
+                  f"model={cfg['llm']['model']} session={sess.sid}")
     console.print("[dim]Ctrl+C stops the current reply/tool. Ctrl+D or 'exit' quits.[/dim]")
 
     while True:
@@ -147,6 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     mode.add_argument("--voice", action="store_true", help="voice loop")
     ap.add_argument("--speak", action="store_true", help="with --text: speak replies")
     ap.add_argument("--model", help="override llm.model")
+    ap.add_argument("--mode", choices=MODES, help="override agent.mode (regular | kali)")
     ap.add_argument("--session", help="resume a session id")
     ap.add_argument("--config", help="path to config.yaml")
     a = ap.parse_args(argv)
@@ -154,6 +157,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(a.config)
     if a.model:
         cfg["llm"]["model"] = a.model
+    if a.mode:
+        cfg["agent"]["mode"] = a.mode
     if a.voice:
         run_voice(cfg, a.session)
     else:

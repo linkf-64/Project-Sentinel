@@ -28,6 +28,7 @@ done
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32mok\033[0m   %s\n' "$*"; }
 todo() { printf '  \033[33mtodo\033[0m %s\n' "$*"; MISSING=$((MISSING + 1)); }
+warn() { printf '  \033[31mfail\033[0m %s\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 MISSING=0
 
@@ -114,6 +115,26 @@ else
   [[ $CHECK == 0 ]] && uv run --quiet python -m piper.download_voices --download-dir "$VDIR" "$VOICE" && ok "downloaded $VOICE"
 fi
 
+# Kokoro (default engine): model + voices from kokoro-onnx release model-files-v1.1, sha256-checked
+KDIR="$(cfg voice.tts.kokoro_dir)"
+KURL="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
+declare -A KSHA=(
+  [kokoro-v1.0.onnx]=beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a
+  [voices-v1.0.bin]=bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+)
+mkdir -p "$KDIR"
+for f in kokoro-v1.0.onnx voices-v1.0.bin; do
+  if [[ -f "$KDIR/$f" ]] && echo "${KSHA[$f]}  $KDIR/$f" | sha256sum -c --quiet 2>/dev/null; then ok "kokoro $f"
+  else
+    todo "kokoro $f (kokoro-v1.0.onnx is about 325 MB)"
+    if [[ $CHECK == 0 ]]; then
+      curl -fsSL -o "$KDIR/$f.part" "$KURL/$f" && echo "${KSHA[$f]}  $KDIR/$f.part" | sha256sum -c --quiet \
+        && mv "$KDIR/$f.part" "$KDIR/$f" && ok "downloaded kokoro $f" \
+        || { rm -f "$KDIR/$f.part"; warn "kokoro $f download or checksum failed"; }
+    fi
+  fi
+done
+
 # ---------------------------------------------------------------- LLM
 bold "LLM"
 if [[ $MODEL == 1 ]]; then
@@ -149,6 +170,21 @@ if [[ $LAB == 1 ]]; then
   fi
 else
   echo "  skipped (--no-lab)"
+fi
+
+# ---------------------------------------------------------------- web search (SearXNG)
+bold "Web search (SearXNG)"
+SX=docker/searxng
+if [[ -f $SX/.env ]]; then ok "$SX/.env (secret)"
+else
+  todo "$SX/.env (secret)"
+  [[ $CHECK == 0 ]] && (umask 077; printf 'SEARXNG_SECRET=%s\n' "$(openssl rand -hex 32)" > "$SX/.env") && ok "made $SX/.env"
+fi
+if docker_cmd ps --format '{{.Names}}' 2>/dev/null | grep -qx sentinel-searxng; then ok "sentinel-searxng is running (127.0.0.1:8888)"
+else
+  todo "sentinel-searxng container (image about 200 MB)"
+  [[ $CHECK == 0 ]] && ask "Start the local SearXNG search server now?" \
+    && docker_cmd compose -f $SX/docker-compose.yml up -d && ok "started sentinel-searxng"
 fi
 
 # ---------------------------------------------------------------- notes index and tests

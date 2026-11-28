@@ -22,8 +22,12 @@ def test_production_and_dryrun_models(ft):
 
 
 def test_ollama_base_tag_matches_runtime_model(ft):
+    # The chat template comes from the base model tag. llm.model is either that base tag,
+    # or a fine-tuned model that finetune.promote set (its name starts with export.ollama_name).
     root = cfg.load_root_config()
-    assert cfg.export_cfg(ft, "cuda")["ollama_base_tag"] == root["llm"]["model"]
+    ec = cfg.export_cfg(ft, "cuda")
+    runtime = root["llm"]["model"]
+    assert runtime == ec["ollama_base_tag"] or runtime.startswith(ec["ollama_name"])
 
 
 def test_pick_backend(ft, monkeypatch):

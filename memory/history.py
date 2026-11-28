@@ -49,6 +49,9 @@ class History:
                 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
                     INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
                 END;
+                CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+                    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+                END;
                 """
             )
             self.fts = True
@@ -139,6 +142,38 @@ class History:
                     (f"%{query}%", limit),
                 ).fetchall()
         return [{"session_id": r["session_id"], **self._to_msg(r)} for r in rows]
+
+    def rename_session(self, session_id: str, title: str) -> bool:
+        """Set a chat's title. True if the session exists."""
+        with self._lock:
+            n = self._db.execute("UPDATE sessions SET title=? WHERE id=?", (title, session_id)).rowcount
+            self._db.commit()
+        return n > 0
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a session and all its messages (also from the search index). True if it existed."""
+        with self._lock:
+            self._db.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
+            n = self._db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount
+            self._db.commit()
+        return n > 0
+
+    def is_empty(self, session_id: str) -> bool:
+        """True if the session has no messages (also True if it does not exist)."""
+        with self._lock:
+            r = self._db.execute("SELECT 1 FROM messages WHERE session_id=? LIMIT 1", (session_id,)).fetchone()
+        return r is None
+
+    def prune_empty(self, keep: str | None = None) -> int:
+        """Delete sessions that have no messages, except `keep`. Returns the number deleted."""
+        with self._lock:
+            n = self._db.execute(
+                "DELETE FROM sessions WHERE id IS NOT ? AND NOT EXISTS"
+                " (SELECT 1 FROM messages m WHERE m.session_id=sessions.id)",
+                (keep,),
+            ).rowcount
+            self._db.commit()
+        return n
 
     def close(self) -> None:
         with self._lock:

@@ -1,0 +1,40 @@
+# SkillOpt run for Sentinel model qwen3.5:9b. Only the skill text changes; the model is never modified.
+_base_: /home/linkfindlay/.local/share/sentinel-skillopt/SkillOpt/configs/_base_/default.yaml
+
+model:
+  optimizer_backend: claude_chat      # Claude through `claude -p` (the user's Claude Code login)
+  target_backend: claude_chat         # not used: rollouts call Sentinel directly
+  optimizer: claude-sonnet-5-5
+  target: claude-sonnet-5-5
+  reasoning_effort: medium
+
+train:
+  num_epochs: 3
+  batch_size: 12
+  accumulation: 1
+  seed: 42
+
+gradient:
+  minibatch_size: 6
+  merge_batch_size: 6
+  analyst_workers: 2
+
+optimizer:
+  learning_rate: 3                    # max edits per step
+  min_learning_rate: 1
+  use_slow_update: false              # saves rollouts on the iGPU
+
+evaluation:
+  use_gate: true                      # keep an edit only if the held-out val score does not drop
+  sel_env_num: 0
+  test_env_num: 0
+  eval_test: true
+
+env:
+  name: sentinel
+  sentinel_model: "qwen3.5:9b"
+  skill_init: /home/linkfindlay/Desktop/Sentinel/agent/skills/quick_answers.txt
+  split_mode: split_dir
+  split_dir: /home/linkfindlay/Desktop/Sentinel/skilltune/splits/qwen3.5-9b
+  out_root: /home/linkfindlay/Desktop/Sentinel/skilltune/runs/qwen3.5-9b
+  rollout_timeout: 3600

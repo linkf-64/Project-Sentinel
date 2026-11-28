@@ -94,6 +94,13 @@ Useful options (set them before `bash`):
 | `SKIP_INSTALL=1` | Packages are already installed. |
 | `SKIP_CONVERT=1` | Use `train.jsonl` and `eval.jsonl` as they are. |
 | `TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128` | Use a PyTorch wheel that matches the driver. |
+| `TRAIN_CONFIG=finetune/cloud/lora-48gb.yaml` | LoRA in bf16, not QLoRA. Needs a 48 GB GPU (RTX A6000, A40, L40S). The script stops at the start if the GPU has less than 40 GB. |
+
+LoRA example:
+
+```sh
+TRAIN_CONFIG=finetune/cloud/lora-48gb.yaml SKIP_CONVERT=1 bash finetune/cloud/run_cloud.sh
+```
 
 If the GPU runs out of memory, edit `config.yaml` on the cloud box: set `finetune.backends.cuda.max_seq_len` to 2048, or `batch_size` to 1 and `grad_accum` to 16.
 

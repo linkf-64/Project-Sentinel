@@ -13,3 +13,8 @@ finetune/outputs/
 reports/
 data/notes/external/
 finetune/data/public/
+
+# SearXNG secret (made by scripts/setup.sh)
+docker/searxng/.env
+data/vm/
+config.local.yaml

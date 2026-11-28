@@ -8,7 +8,7 @@ This file tells the next session where to continue.
 |---|---|---|
 | 0 | Hardware report and model choice | Done. Model: Qwen3.5 9B abliterated (Ollama). |
 | 1 | Text chat CLI | Done. |
-| 2 | Voice loop (< 2.5 s) | **Paused by the user. Do this last.** First measurement failed (150-420 s to first audio). Two causes found: (1) low free RAM; (2) the model "thought" before every reply, because Ollama `/v1` ignores `think: false`. Cause 2 is fixed (see below). After the fix: first text 16 s on a cold prompt, 1.9 s with a warm prompt cache. Do `scripts/latency.py` again, with Firefox, Discord and the Claude desktop app closed. |
+| 2 | Voice loop (first sound < 2.5 s, answer < 5 s; revised 2026-11-26) | See `docs/HANDOVER.md` section 7 for the 2026-11-26 state. Older notes: First measurement failed (150-420 s to first audio). Two causes found: (1) low free RAM; (2) the model "thought" before every reply, because Ollama `/v1` ignores `think: false`. Cause 2 is fixed (see below). After the fix: first text 16 s on a cold prompt, 1.9 s with a warm prompt cache. Do `scripts/latency.py` again, with Firefox, Discord and the Claude desktop app closed. |
 | 3 | Tools | Done. Live test passed: DVWA scan ran in Kali; `8.8.8.8` was blocked (`blocked:out_of_scope`). |
 | 4 | Lab | Done for recon (nmap, whatweb, ffuf, nikto on DVWA). DVWA login and authenticated testing not tested. |
 | 5 | Memory / RAG | Done (code and tests). |

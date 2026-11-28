@@ -28,7 +28,8 @@ class _Session:
         self.audio_q: queue.Queue = queue.Queue(maxsize=3)
         self.threads: list[threading.Thread] = []
         self.t_first_token: float | None = None
-        self.t_first_audio: float | None = None
+        self.t_first_audio: float | None = None          # first sample of anything (ack included)
+        self.t_first_answer_audio: float | None = None   # first sample of the reply itself
 
 
 def _put(q: queue.Queue, item: Any, stop: threading.Event) -> bool:
@@ -52,6 +53,11 @@ class _BaseTTS:
         self._session: _Session | None = None
         self._lock = threading.Lock()
         self.last_timing: dict[str, float | None] = {}
+        a = self.cfg.get("voice", {}).get("ack", {})
+        self.ack_enabled = bool(a.get("enabled", False))
+        self.ack_phrases: list[str] = list(a.get("phrases") or [])
+        self._acks: list[list[tuple[np.ndarray, int]]] = []
+        self._ack_i = 0
 
     # -- engine hooks -----------------------------------------------------
     def _synth(self, text: str) -> Iterator[tuple[np.ndarray, int]]:
@@ -60,6 +66,24 @@ class _BaseTTS:
     def warmup(self) -> None:
         for _ in self._synth("Ready."):
             pass
+        self.prepare_acks()
+
+    def prepare_acks(self) -> None:
+        """Synthesize the short acknowledgement phrases once, so they play with no synthesis delay."""
+        if not self.ack_enabled or self._acks:
+            return
+        for p in self.ack_phrases:
+            try:
+                self._acks.append(list(self._synth(p)))
+            except Exception:  # noqa: BLE001 - an ack is optional
+                pass
+
+    def _next_ack(self) -> list[tuple[np.ndarray, int]]:
+        if not self._acks:
+            return []
+        a = self._acks[self._ack_i % len(self._acks)]
+        self._ack_i += 1
+        return a
 
     # -- public -----------------------------------------------------------
     @property
@@ -70,11 +94,18 @@ class _BaseTTS:
     def speak(self, text: str) -> None:
         self.speak_stream(iter([text]))
 
-    def speak_stream(self, text_chunks: Iterator[str]) -> None:
+    def speak_stream(self, text_chunks: Iterator[str], ack: bool = False) -> None:
+        """Speak streamed text. ack=True first plays a pre-made short phrase ("On it.") at once."""
         self.stop()
         s = _Session()
         with self._lock:
             self._session = s
+        if ack and self.ack_enabled:
+            for audio, sr in self._next_ack():
+                try:
+                    s.audio_q.put_nowait((audio, sr, True))
+                except queue.Full:  # an ack is at most a few chunks; never block here
+                    break
         for target, args in ((self._feed, (s, text_chunks)), (self._synth_worker, (s,)),
                              (self._play_worker, (s,))):
             th = threading.Thread(target=target, args=args, daemon=True)
@@ -84,6 +115,7 @@ class _BaseTTS:
         self.last_timing = {
             "first_token": s.t_first_token,
             "first_audio": s.t_first_audio,
+            "first_answer_audio": s.t_first_answer_audio,
             "first_audio_latency": (s.t_first_audio - s.t_first_token)
             if s.t_first_audio and s.t_first_token else None,
         }
@@ -155,9 +187,12 @@ class _BaseTTS:
                     continue
                 if item is _END:
                     break
-                audio, sr = item
+                audio, sr, is_ack = item if len(item) == 3 else (*item, False)
+                now = time.monotonic()
                 if s.t_first_audio is None:
-                    s.t_first_audio = time.monotonic()
+                    s.t_first_audio = now
+                if not is_ack and s.t_first_answer_audio is None:
+                    s.t_first_answer_audio = now
                 if not self.sink.play(audio, sr, s.stop):
                     break
         except Exception:

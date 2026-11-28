@@ -1,0 +1,11 @@
+# LoRA in bf16 (not QLoRA) for a 48 GB GPU (RTX A6000, A40, L40S).
+# Merged over the finetune: section of config.yaml:
+#   TRAIN_CONFIG=finetune/cloud/lora-48gb.yaml SKIP_CONVERT=1 bash finetune/cloud/run_cloud.sh
+# The base model stays in bf16 (about 18 GB), so the training sees no 4-bit quantization error.
+# The result (GGUF Q4_K_M) has the same size as with QLoRA and runs on the laptop the same way.
+backends:
+  cuda:
+    load_in_4bit: false
+    dtype: "bfloat16"
+    batch_size: 2          # same effective batch as QLoRA (2 x 8 = 16)
+    grad_accum: 8
