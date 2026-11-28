@@ -206,6 +206,19 @@ The app loads the model at start, unloads the old model and loads the new one on
 refreshes it every `llm.keep_warm_every_s` (900 s) with `llm.keep_alive` ("60m"). Turn off with
 `llm.keep_warm: false`. Tests: keep-warm section in `tests/gui/test_engine.py`.
 
+Prompt prefill (2026-11-28): the first reply also processed the whole prompt (system prompt +
+skill + 7 tool schemas = 1,717 tokens at ~160 tok/s = 10.5 s). `Engine._prefill_body()` sends a
+1-token request with the real prompt after the load, and again after a mode, model or effort
+change. Ollama keeps it in its prompt cache. Measured: first "hello" 14.7 s -> 1.1 s once the
+warm-up is done (cold start: load ~9 s + prefill ~10 s, in the background). `llm.prefill: false` turns it off.
+
+Placeholder length (2026-11-28): llama.cpp keeps cache restore points about 4 and 1024 tokens before
+the END of a prompt. With a short placeholder ("hi") the restore point for qwen3.5:9b landed after the
+start of the user message, so the real message re-processed ~1,030 tokens (8.5 s). The prefill now uses
+`llm.prefill_filler_words` (1000) filler words. Measured in the app, model warm, first message of a chat:
+qwen3.5:9b first word 1.0 s, reply 2.0 s (was 8.5 s / 10.7 s); sentinel-ft first word 1.1-1.6 s, reply
+2.2-2.7 s. The 15-min refresh only keeps the model loaded (no prefill), so it cannot replace an open chat's cache.
+
 ### SkillOpt skill tuning (2026-11-27)
 
 SkillOpt (Microsoft Research, MIT licence) improves the skill text for one model at a time.

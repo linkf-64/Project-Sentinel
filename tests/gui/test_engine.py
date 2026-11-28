@@ -609,3 +609,45 @@ def test_create_engine_effort_default(monkeypatch):
     import gui.engine as ge
     monkeypatch.setattr(ge, "Engine", _CfgEngine)
     assert ge.create_engine(model="sentinel-ft", mode="regular", effort="high")["agent"]["effort"]["default"] == "high"
+
+
+def test_warm_llm_prefills_real_prompt(cfg):
+    post = _Post()
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=post)
+
+    class A:  # what the real Agent exposes
+        schemas = [{"type": "function", "function": {"name": "echo"}}]
+        fallback = False
+        cfg = e.cfg
+
+        def _payload(self):
+            return [{"role": "system", "content": "SYS"}]
+    e.session.agent = A()
+    e.warm_llm(wait=True)
+    url, body = post.calls[-1]
+    assert url == cfg["llm"]["base_url"].rstrip("/") + "/chat/completions"
+    assert body["messages"][0] == {"role": "system", "content": "SYS"} and body["max_tokens"] == 1
+    assert len(body["messages"][-1]["content"].split()) == cfg["llm"].get("prefill_filler_words", 1000)
+    assert body["tools"] == A.schemas and body["model"] == e.model
+    for k, v in (cfg["llm"].get("extra_body") or {}).items():
+        assert body[k] == v
+    cfg2 = dict(cfg, llm=dict(cfg["llm"], prefill=False))
+    post2 = _Post()
+    e2 = Engine(cfg2, history=History(":memory:"), session_factory=FakeSession, http_post=post2)
+    e2.session.agent = A()
+    e2.warm_llm(wait=True)
+    assert all(not u.endswith("/chat/completions") for u, _ in post2.calls)
+
+
+def test_keep_warm_refresh_does_not_prefill(cfg, monkeypatch):
+    calls = []
+    cfg = dict(cfg, llm=dict(cfg["llm"], keep_warm_every_s=0.01))
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post())
+    monkeypatch.setattr(e, "warm_llm", lambda **kw: calls.append(kw.get("prefill", True)))
+    e.start_keep_warm()
+    for _ in range(100):
+        if len(calls) >= 3:
+            break
+        time.sleep(0.01)
+    e.stop_keep_warm()
+    assert calls[0] is True and all(p is False for p in calls[1:3])

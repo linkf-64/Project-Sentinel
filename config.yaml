@@ -12,6 +12,8 @@ llm:
   keep_warm: true                         # app: load the model at start and on switch, refresh it while open
   keep_alive: "60m"                       # how long Ollama keeps the model after each warm-up
   keep_warm_every_s: 900                  # refresh interval (must be shorter than keep_alive)
+  prefill: true                           # warm-up also processes the system prompt once (first reply ~10 s faster)
+  prefill_filler_words: 1000              # placeholder length, so the cache restore point lands before the real message (Qwen)
   timeout_s: 600                         # first request on the iGPU processes ~3k prompt tokens
   tool_calling: "auto"                    # auto | native | json_fallback
   choices:                                # the app's model drop-down; modes = where the model may be used

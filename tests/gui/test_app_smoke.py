@@ -318,14 +318,19 @@ def test_sidebar_shows_on_left_edge_and_hides(app, win, monkeypatch):
     pos["p"] = QPoint(2, 200)                      # mouse at the left edge
     win._check_sidebar()
     assert win.side.isVisible()
+    # show and hide are 220 ms slides (gui/anim.py slide_geometry): wait for each to finish
+    assert pump(app, lambda: win.side.geometry().x() == 0, timeout=2.0)
     pos["p"] = QPoint(150, 200)                    # inside the sidebar: stays
     for _ in range(6):
         win._check_sidebar()
-    assert win.side.isVisible()
+    assert win.side.isVisible() and win.side.geometry().x() == 0
     pos["p"] = QPoint(700, 200)                    # far away: hides after a short delay
-    for _ in range(4):
+    for _ in range(3):
         win._check_sidebar()
-    assert not win.side.isVisible()
+    assert win.side.isVisible()                    # not yet: needs 4 ticks outside
+    win._check_sidebar()
+    assert pump(app, lambda: not win.side.isVisible(), timeout=2.0)
+    assert win.side.geometry().right() < 0         # slid fully off to the left
 
 
 def test_kali_mode_allows_only_heretic(app, win, monkeypatch):

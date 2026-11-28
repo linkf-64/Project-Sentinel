@@ -217,6 +217,8 @@ class Engine:
         if level != self.effort:
             self._efforts[_norm_model(self.model)] = level
             self._build_session(self.session_id)
+            if self._keep_warm:
+                self.warm_llm()  # new skill text: process the new prompt now
         return level
 
     @property
@@ -353,11 +355,14 @@ class Engine:
         cfg = copy.deepcopy(self.cfg)
         cfg["agent"]["mode"] = name
         allowed = self.allowed_models(name)
+        old = self.model
         if allowed and cfg["llm"]["model"] not in allowed:  # e.g. Kali mode: only Sentinel Heretic
             cfg["llm"]["model"] = allowed[0]
         sid = self.session_id
         self.cfg = cfg
         self._build_session(sid)
+        if self._keep_warm:  # new system prompt and tools (and maybe a new model): process them now
+            self.warm_llm(unload=old if _norm_model(old) != _norm_model(self.model) else None)
         return name
 
     def _require_idle(self) -> None:
@@ -535,20 +540,47 @@ class Engine:
 
     # ---- models
     # ---- keep the model loaded (Ollama), so the first reply does not wait for a model load
-    def warm_llm(self, unload: str | None = None, wait: bool = False) -> None:
-        """Ask Ollama to load the current model now (empty prompt = load only) and keep it for
-        llm.keep_alive. `unload`: a model to drop from memory first. Errors are ignored."""
+    def _prefill_body(self) -> dict | None:
+        """A 1-token request with the session's real system prompt and tool schemas. Ollama keeps the
+        processed prompt in its cache, so the first real reply skips ~1,700 prompt tokens (~10 s on the iGPU)."""
+        agent = getattr(self.session, "agent", None)
+        payload = getattr(agent, "_payload", None)
+        if agent is None or payload is None:
+            return None
+        c = getattr(agent, "cfg", None) or self.cfg
+        # Ollama (llama.cpp) keeps restore points at fixed distances from the END of a prompt (about 4
+        # and 1024 tokens back). The placeholder message must be long enough that one of them lands
+        # before it; else the next real message (which differs there) cannot reuse the cache. Measured
+        # on qwen3.5:9b: "hi" -> 1,028 tokens again (12.3 s); ~1,000 filler words -> 29 tokens (4.4 s).
+        n = int(c["llm"].get("prefill_filler_words", 1000) or 0)
+        filler = ("ok " * n).strip() or "hi"
+        body = {"model": c["llm"]["model"], "messages": [*payload(), {"role": "user", "content": filler}],
+                "max_tokens": 1, "stream": False, "temperature": c["llm"].get("temperature", 0.4)}
+        schemas = getattr(agent, "schemas", None)
+        if schemas and not getattr(agent, "fallback", False):
+            body["tools"] = schemas
+        body.update(c["llm"].get("extra_body") or {})
+        return body
+
+    def warm_llm(self, unload: str | None = None, wait: bool = False, prefill: bool = True) -> None:
+        """Ask Ollama to load the current model now and keep it for llm.keep_alive, then process the
+        session's system prompt once (see _prefill_body). `unload`: a model to drop from memory first.
+        Errors are ignored."""
         import httpx
         post = self._http_post or httpx.post
         root = ollama_root(self.cfg)
         keep = str(self.cfg["llm"].get("keep_alive") or "60m")
         model = self.model
+        prefill = self._prefill_body() if prefill and self.cfg["llm"].get("prefill", True) else None
+        base = str(self.cfg["llm"]["base_url"]).rstrip("/")
 
         def work() -> None:
             try:
                 if unload:
                     post(root + "/api/generate", json={"model": unload, "keep_alive": 0}, timeout=30.0)
                 post(root + "/api/generate", json={"model": model, "keep_alive": keep}, timeout=300.0)
+                if prefill:
+                    post(base + "/chat/completions", json=prefill, timeout=300.0)
             except Exception:  # noqa: BLE001  (Ollama down or not Ollama: the first reply just loads it)
                 pass
 
@@ -567,8 +599,8 @@ class Engine:
         def loop() -> None:
             self.warm_llm(wait=True)
             while not self._warm_stop.wait(every):
-                if not self.busy:
-                    self.warm_llm(wait=True)
+                if not self.busy:  # keep the model loaded only: a prefill would replace the open chat's cache
+                    self.warm_llm(wait=True, prefill=False)
 
         threading.Thread(target=loop, daemon=True, name="sentinel-keep-warm").start()
 
