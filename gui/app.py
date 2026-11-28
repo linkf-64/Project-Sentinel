@@ -1395,7 +1395,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(QIcon(logo_pixmap(theme["accent"], 256, 1.0, card=True)))
 
     def _retheme(self) -> None:
-        """Play the 10 s switch animation if the active model's theme changed."""
+        """Play the switch animation (2.5 s, skippable) if the active model's theme changed."""
         new = theme_for(self.engine.model)
         if self._switch_overlay is not None:  # a switch during a switch: jump to the end, then start over
             self._switch_overlay.finish_now()

@@ -1,4 +1,4 @@
-"""Per-model themes (colour + logo) and the 10 s model-switch animation.
+"""Per-model themes (colour + logo) and the 2.5 s model-switch animation.
 
 Qwen = green, Sentinel = blue, Sentinel Heretic = red. Each theme tints the app background and
 surfaces, and recolours the robot logo. ModelSwitchOverlay covers the window while it plays:
@@ -25,7 +25,7 @@ THEMES = {
                 "bg": "#0b0203", "surface": "#170a0c", "surface2": "#241114", "border": "#36181c", "border2": "#53262c"},
 }
 
-SWITCH_MS = 10_000  # how long a model switch animation takes
+SWITCH_MS = 2_500  # how long a model switch animation takes (click or Esc skips it)
 
 
 def theme_for(model: str) -> dict:
@@ -74,7 +74,7 @@ def _mix(a: str, b: str, t: float) -> QColor:
 
 
 class ModelSwitchOverlay(QWidget):
-    """Full-window animation for a model switch. Blocks mouse and keyboard input while it plays.
+    """Full-window animation for a model switch. Blocks other input while it plays; a click or Esc skips it.
 
     on_apply() is called once, while the overlay still hides the app (at 86%), to restyle it underneath;
     on_done() when the overlay has gone. finish_now() skips to the end (e.g. another switch started).
@@ -144,16 +144,23 @@ class ModelSwitchOverlay(QWidget):
         self.deleteLater()
         self._on_done()
 
-    # swallow input while the animation plays
-    def mousePressEvent(self, e): e.accept()  # noqa: E704,N802
+    # a click or Esc skips to the end; all other input is swallowed while the animation plays
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        e.accept()
+        self.finish_now()
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        e.accept()
+        if e.key() == Qt.Key_Escape:
+            self.finish_now()
+
     def mouseReleaseEvent(self, e): e.accept()  # noqa: E704,N802
     def mouseDoubleClickEvent(self, e): e.accept()  # noqa: E704,N802
     def wheelEvent(self, e): e.accept()  # noqa: E704,N802
-    def keyPressEvent(self, e): e.accept()  # noqa: E704,N802
 
     def _status(self) -> str:
         p = self.p
-        dots = "." * (int(p * 40) % 4)
+        dots = "." * (int(p * 12) % 4)
         if p < 0.32:
             return f"Powering down {self.old['name']}{dots}"
         if p < 0.58:
@@ -230,7 +237,7 @@ class ModelSwitchOverlay(QWidget):
             qp.restore()
 
         if p < 0.36:
-            jitter = math.sin(p * 900) * 6 if 0.20 < p < 0.33 else 0.0
+            jitter = math.sin(p * 250) * 6 if 0.20 < p < 0.33 else 0.0
             draw_logo(self.old_pix, 1 - 0.18 * _out(_seg(p, 0.18, 0.34)), 1 - _seg(p, 0.24, 0.35), jitter)
         if p > 0.34:
             draw_logo(self.new_pix, 0.6 + 0.4 * _back(_seg(p, 0.36, 0.52)), _out(_seg(p, 0.36, 0.46)))
@@ -272,4 +279,8 @@ class ModelSwitchOverlay(QWidget):
         qp.drawRoundedRect(QRectF(bx, by, bw, bh), 2, 2)
         qp.setBrush(QColor(accent))
         qp.drawRoundedRect(QRectF(bx, by, bw * min(1.0, p / 0.9), bh), 2, 2)
+        f2.setPointSizeF(8.5)
+        qp.setFont(f2)
+        qp.setPen(QColor("#a0a0a8"))
+        qp.drawText(QRectF(0, by + 14, w, 18), Qt.AlignHCenter | Qt.AlignVCenter, "Click or press Esc to skip")
         qp.end()
