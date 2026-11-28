@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
+from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_PATH = ROOT / "gui" / "assets" / "sentinel.svg"       # app/window icon (with its black card)
@@ -92,7 +93,12 @@ def set_wordmark(label: "QLabel", text: str, pt: float, spacing: float) -> None:
     label.setAccessibleName(text)
 
 
-def build_qss() -> str:
+def build_qss(theme: dict | None = None) -> str:
+    """App style sheet. `theme` (gui.theme.THEMES) tints the background/surfaces and the focus colour."""
+    _g, t = globals(), theme or {}
+    BG, SURFACE, SURFACE2 = t.get("bg", _g["BG"]), t.get("surface", _g["SURFACE"]), t.get("surface2", _g["SURFACE2"])
+    BORDER, BORDER2 = t.get("border", _g["BORDER"]), t.get("border2", _g["BORDER2"])
+    GLOW = t.get("accent", ACCENT)
     return f"""
 * {{ font-family: 'Inter','Noto Sans','DejaVu Sans',sans-serif; font-size: 10.5pt; }}
 QMainWindow, QDialog, QWidget#root {{ background: {BG}; color: {TEXT}; }}
@@ -119,7 +125,7 @@ QLabel#brand {{ color: {TEXT}; background: transparent; }}
 QLineEdit, QPlainTextEdit, QComboBox, QTextBrowser#plain {{
   background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 8px 10px;
   color: {TEXT}; selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {ACCENT}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {GLOW}; }}
 QComboBox {{ padding: 5px 10px; min-width: 130px; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}
 QComboBox::down-arrow {{ image: url({CHEVRON}); width: 12px; height: 12px; }}
@@ -141,7 +147,7 @@ QPushButton#mic:checked, QPushButton#mic:pressed {{ background: {ACCENT}; border
 QListWidget {{ background: transparent; border: none; outline: none; }}
 QListWidget::item {{ padding: 0; margin: 2px 4px; border-radius: 8px; color: {TEXT}; }}
 QListWidget::item:hover {{ background: {SURFACE2}; }}
-QListWidget::item:selected {{ background: {BG}; color: {TEXT}; border: 1px solid {ACCENT}; }}
+QListWidget::item:selected {{ background: {BG}; color: {TEXT}; border: 1px solid {GLOW}; }}
 QScrollArea {{ border: none; background: {BG}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {BORDER2}; border-radius: 4px; min-height: 30px; }}
@@ -706,7 +712,10 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(ICON_PATH)))
 
         self._installed: list[str] | None = None
+        self._theme: dict | None = None
+        self._switch_overlay: ModelSwitchOverlay | None = None
         self._build_ui()
+        self.apply_theme(theme_for(self.engine.model))  # colours + logo for the start model
         self.fill_models()
         self._wire()
         self.refresh_sessions()
@@ -748,6 +757,7 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         logo = QLabel()
         logo.setObjectName("brandLogo")
+        self.brand_logo = logo
         if MARK_PATH.exists():
             logo.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(34, 34), self.devicePixelRatioF()))
         logo.setFixedSize(34, 34)
@@ -851,6 +861,7 @@ class MainWindow(QMainWindow):
         wl.setSpacing(0)
         wl.addStretch(3)
         big = QLabel()
+        self.welcome_logo = big
         if MARK_PATH.exists():
             big.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(96, 96), self.devicePixelRatioF()))
         big.setFixedSize(96, 96)
@@ -1365,6 +1376,39 @@ class MainWindow(QMainWindow):
             self.model_box.setCurrentIndex(self.model_box.findData(self.engine.model))
             return
         self.update_status()
+        self._retheme()
+
+    # ---- model themes
+    def apply_theme(self, theme: dict) -> None:
+        """Recolour the app (background, surfaces, focus) and the robot logos for a model theme."""
+        self._theme = theme
+        app = QApplication.instance()
+        app.setStyleSheet(build_qss(theme))
+        pal = app.palette()
+        for role, col in ((QPalette.Window, theme["bg"]), (QPalette.Base, theme["bg"]),
+                          (QPalette.AlternateBase, theme["surface"]), (QPalette.Button, theme["bg"])):
+            pal.setColor(role, QColor(col))
+        app.setPalette(pal)
+        dpr = self.devicePixelRatioF()
+        self.brand_logo.setPixmap(logo_pixmap(theme["accent"], 34, dpr))
+        self.welcome_logo.setPixmap(logo_pixmap(theme["accent"], 96, dpr))
+        self.setWindowIcon(QIcon(logo_pixmap(theme["accent"], 256, 1.0, card=True)))
+
+    def _retheme(self) -> None:
+        """Play the 10 s switch animation if the active model's theme changed."""
+        new = theme_for(self.engine.model)
+        if self._switch_overlay is not None:  # a switch during a switch: jump to the end, then start over
+            self._switch_overlay.finish_now()
+        if self._theme is not None and new["key"] == self._theme["key"]:
+            return
+        self._switch_overlay = ModelSwitchOverlay(self, self._theme, new, self.engine.model_label(),
+                                                  on_apply=lambda: self.apply_theme(new),
+                                                  on_done=self._switch_finished)
+        self._switch_overlay.start()
+
+    def _switch_finished(self) -> None:
+        self._switch_overlay = None
+        self.input.setFocus()
 
     def change_mode(self, _idx: int) -> None:
         name = self.mode_box.currentData()
@@ -1377,6 +1421,7 @@ class MainWindow(QMainWindow):
             self.mode_box.setCurrentIndex(self.mode_box.findData(self.engine.mode))
             return
         self.fill_models()
+        self._retheme()  # Kali mode can force a different model
         msg = f"Switched to {MODE_LABELS[name]}. " + MODE_HELP[name]
         if name == "kali":
             msg += f" Model: {self.engine.model_label()}."
