@@ -9,6 +9,9 @@ llm:
   extra_body: {"think": false, "reasoning_effort": "none"}   # disable Qwen thinking. Ollama /v1 ignores "think" alone; reasoning_effort does it
   temperature: 0.4
   max_tokens: 1024
+  keep_warm: true                         # app: load the model at start and on switch, refresh it while open
+  keep_alive: "60m"                       # how long Ollama keeps the model after each warm-up
+  keep_warm_every_s: 900                  # refresh interval (must be shorter than keep_alive)
   timeout_s: 600                         # first request on the iGPU processes ~3k prompt tokens
   tool_calling: "auto"                    # auto | native | json_fallback
   choices:                                # the app's model drop-down; modes = where the model may be used
@@ -26,6 +29,23 @@ agent:
       "sentinel-ft-heretic": "agent/skills/quick_answers.sentinel-ft-heretic.txt"   # SkillOpt 2026-11-28: test soft 0.55 -> 0.64, better Kali answers
     tool_rounds: 3                        # after this many tool rounds the model must answer (no more tools); 0 = no limit
     max_think_chars: 400                  # hidden <think>/reasoning text allowed before the reply restarts with thinking off
+  effort:                                 # Low / Medium / High in the app (per model); CLI: --effort
+    default: "medium"
+    levels:
+      low:                                # fastest: tiny skill, no thinking, short replies, one tool round
+        skill_file: "agent/skills/effort_low.txt"
+        tool_rounds: 1
+        max_steps: 3
+        max_tokens: 300
+        think: false
+      medium: {}                          # normal settings (quick-answers skill, per-model skills)
+      high:                               # slower, deeper: the model thinks first, more tool rounds, long replies
+        skill_file: "agent/skills/effort_high.txt"
+        tool_rounds: 6
+        max_steps: 12
+        max_tokens: 6000                  # thinking tokens count too
+        think: true
+        max_think_chars: 0                # no thinking guard
   max_tool_output_chars: 6000             # truncation before feeding back to the model
   system_prompt_file: "agent/system_prompt.txt"   # used when `mode` is not in `modes`
   mode: "regular"                         # regular | kali  (the desktop app can switch; CLI: --mode)

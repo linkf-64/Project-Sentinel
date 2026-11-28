@@ -803,6 +803,21 @@ class MainWindow(QMainWindow):
         self.model_box.setMinimumWidth(170)
         ll.addWidget(self.model_box)
         ll.addSpacing(8)
+        lab = QLabel("Effort")
+        lab.setStyleSheet(f"color:{MUTED}")
+        ll.addWidget(lab)
+        from agent.effort import LABELS as EFFORT_LABELS
+        self.effort_box = QComboBox()
+        for key, text in EFFORT_LABELS.items():
+            self.effort_box.addItem(text, key)
+        self.effort_box.setMinimumWidth(100)
+        self.effort_box.setToolTip("Low: fastest, one or two sentences, no thinking.\n"
+                                   "Medium: normal answers (default).\n"
+                                   "High: the model thinks first; slower, more complete answers for complex tasks.\n"
+                                   "Each model keeps its own level.")
+        self.effort_box.setCurrentIndex(max(0, self.effort_box.findData(self.engine.effort)))
+        ll.addWidget(self.effort_box)
+        ll.addSpacing(8)
         lab = QLabel("Mode")
         lab.setStyleSheet(f"color:{MUTED}")
         ll.addWidget(lab)
@@ -1042,6 +1057,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_F2), self.sessions, activated=lambda: self.rename_item(self.sessions.currentItem()),
                   context=Qt.WidgetShortcut)
         self.model_box.activated.connect(self.change_model)
+        self.effort_box.activated.connect(self.change_effort)
         self.mode_box.activated.connect(self.change_mode)
         self.voice_action.toggled.connect(self.toggle_voice)
         self.speak_box.toggled.connect(self.toggle_speak)
@@ -1140,13 +1156,17 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(busy)
         self.send_btn.setEnabled(not busy)
         self.model_box.setEnabled(not busy)
+        self.effort_box.setEnabled(not busy)
         self.mode_box.setEnabled(not busy)
         self.new_btn.setEnabled(not busy)
         self.new_action.setEnabled(not busy)
         self.del_btn.setEnabled(not busy)
 
     def update_status(self) -> None:
-        self.lbl_model.setText(f"Model: {self.engine.model_label()}  |  {MODE_LABELS.get(self.engine.mode, self.engine.mode)}")
+        from agent.effort import LABELS as EFFORT_LABELS
+        self.sync_effort()
+        self.lbl_model.setText(f"Model: {self.engine.model_label()}  |  {MODE_LABELS.get(self.engine.mode, self.engine.mode)}"
+                               f"  |  Effort: {EFFORT_LABELS.get(self.engine.effort, self.engine.effort)}")
         self.lbl_session.setText(f"Session: {self.engine.session_id}")
         label = STATE_LABELS.get(self._state, self._state)
         if self._state == "listening" and self.engine.ptt_supported() and not self._ptt_used:
@@ -1364,6 +1384,25 @@ class MainWindow(QMainWindow):
             box.addItem(self.engine.model_label(), self.engine.model)
         box.setCurrentIndex(box.findData(self.engine.model))
         box.blockSignals(False)
+
+    def sync_effort(self) -> None:
+        """Show the effort level of the current model (each model keeps its own)."""
+        box = getattr(self, "effort_box", None)
+        if box is None:
+            return
+        i = box.findData(self.engine.effort)
+        if i >= 0 and i != box.currentIndex():
+            box.blockSignals(True)
+            box.setCurrentIndex(i)
+            box.blockSignals(False)
+
+    def change_effort(self, _idx: int) -> None:
+        level = self.effort_box.currentData()
+        try:
+            self.engine.set_effort(level)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot change effort: {e}")
+        self.update_status()
 
     def change_model(self, _idx: int) -> None:
         name = self.model_box.currentData() or self.model_box.currentText()
@@ -1655,13 +1694,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--voice", action="store_true", help="start with voice mode on")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=list(MODE_LABELS), help=f"regular | kali (default: {START_MODE})")
+    ap.add_argument("--effort", choices=["low", "medium", "high"], help="start effort level for every model")
     ap.add_argument("--config", help="path to config.yaml")
     a, qt_args = ap.parse_known_args(argv if argv is not None else sys.argv[1:])
     os.chdir(ROOT)
     app = make_app([sys.argv[0], *qt_args])
     try:
         from gui.engine import create_engine
-        engine = create_engine(a.config, a.model, mode=a.mode or START_MODE)
+        engine = create_engine(a.config, a.model, mode=a.mode or START_MODE, effort=a.effort)
     except Exception as e:  # noqa: BLE001
         QMessageBox.critical(None, "Sentinel", f"Cannot start the engine:\n{type(e).__name__}: {e}")
         return 1

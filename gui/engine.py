@@ -136,7 +136,8 @@ def _compact_args(raw: Any, limit: int = 160) -> str:
 # ------------------------------------------------------------------ engine
 class Engine:
     def __init__(self, cfg: dict, history=None, session_factory=None, confirmer: GuiConfirmer | None = None,
-                 session_id: str | None = None, http_get: Callable[..., Any] | None = None) -> None:
+                 session_id: str | None = None, http_get: Callable[..., Any] | None = None,
+                 http_post: Callable[..., Any] | None = None) -> None:
         self.cfg = cfg
         self.confirmer = confirmer or GuiConfirmer()
         self._factory = session_factory or _default_session_factory
@@ -145,6 +146,10 @@ class Engine:
             history = History(cfg=cfg)
         self.history = history
         self._http_get = http_get
+        self._http_post = http_post
+        self._keep_warm = False
+        self._efforts: dict[str, str] = {}  # model -> effort level chosen in this app run
+        self._warm_stop = threading.Event()
         self.on_state: Callable[[str], None] = lambda s: None
         self.on_tool: Callable[[str, str, dict], None] = lambda phase, name, args: None
         self.speak_replies = False
@@ -169,7 +174,8 @@ class Engine:
     # ---- session management
     def _build_session(self, sid: str | None) -> None:
         prev = self.session.sid if self.session else None
-        sess = self._factory(self.cfg, self.confirmer, self.history, sid)
+        from agent.effort import apply_effort
+        sess = self._factory(apply_effort(self.cfg, self.effort), self.confirmer, self.history, sid)
         if prev and prev != sess.sid:
             try:
                 if self.history.is_empty(prev):
@@ -195,6 +201,23 @@ class Engine:
     @property
     def model(self) -> str:
         return self.cfg["llm"]["model"]
+
+    # ---- effort level (low | medium | high), remembered per model for this app run
+    @property
+    def effort(self) -> str:
+        from agent.effort import default_effort
+        return self._efforts.get(_norm_model(self.model)) or default_effort(self.cfg)
+
+    def set_effort(self, level: str) -> str:
+        """Change the effort level of the current model; the session id and history stay."""
+        from agent.effort import LEVELS
+        if level not in LEVELS:
+            raise ValueError(f"unknown effort level {level!r}; use one of {', '.join(LEVELS)}")
+        self._require_idle()
+        if level != self.effort:
+            self._efforts[_norm_model(self.model)] = level
+            self._build_session(self.session_id)
+        return level
 
     @property
     def session_id(self) -> str:
@@ -301,10 +324,13 @@ class Engine:
             raise ValueError(f"{self.model_label(name)} does not work in {self.mode} mode; "
                              f"use {', '.join(self.model_label(n) for n in allowed)}")
         cfg = copy.deepcopy(self.cfg)
+        old = self.model
         cfg["llm"]["model"] = name
         sid = self.session_id
         self.cfg = cfg
         self._build_session(sid)
+        if self._keep_warm and _norm_model(old) != _norm_model(name):
+            self.warm_llm(unload=old)  # free the old model's memory, load the new one now
         return name
 
     @property
@@ -508,6 +534,47 @@ class Engine:
             return f"Cannot read scope file: {e}"
 
     # ---- models
+    # ---- keep the model loaded (Ollama), so the first reply does not wait for a model load
+    def warm_llm(self, unload: str | None = None, wait: bool = False) -> None:
+        """Ask Ollama to load the current model now (empty prompt = load only) and keep it for
+        llm.keep_alive. `unload`: a model to drop from memory first. Errors are ignored."""
+        import httpx
+        post = self._http_post or httpx.post
+        root = ollama_root(self.cfg)
+        keep = str(self.cfg["llm"].get("keep_alive") or "60m")
+        model = self.model
+
+        def work() -> None:
+            try:
+                if unload:
+                    post(root + "/api/generate", json={"model": unload, "keep_alive": 0}, timeout=30.0)
+                post(root + "/api/generate", json={"model": model, "keep_alive": keep}, timeout=300.0)
+            except Exception:  # noqa: BLE001  (Ollama down or not Ollama: the first reply just loads it)
+                pass
+
+        if wait:
+            work()
+        else:
+            threading.Thread(target=work, daemon=True, name="sentinel-warm").start()
+
+    def start_keep_warm(self) -> None:
+        """Load the model now and refresh it every llm.keep_warm_every_s while the app is open."""
+        if self._keep_warm:
+            return
+        self._keep_warm = True
+        every = float(self.cfg["llm"].get("keep_warm_every_s") or 900)
+
+        def loop() -> None:
+            self.warm_llm(wait=True)
+            while not self._warm_stop.wait(every):
+                if not self.busy:
+                    self.warm_llm(wait=True)
+
+        threading.Thread(target=loop, daemon=True, name="sentinel-keep-warm").start()
+
+    def stop_keep_warm(self) -> None:
+        self._warm_stop.set()
+
     def list_models(self) -> tuple[list[str], bool]:
         """(model names, ollama reachable). Falls back to [current model] when Ollama is down."""
         import httpx
@@ -654,8 +721,10 @@ def _snippet(text: str, query: str, width: int = 110) -> str:
 
 
 def create_engine(config_path: str | None = None, model: str | None = None, session_id: str | None = None,
-                  mode: str | None = None) -> Engine:
+                  mode: str | None = None, effort: str | None = None) -> Engine:
     cfg = load_config(config_path)
+    if effort:
+        cfg["agent"].setdefault("effort", {})["default"] = effort
     if model:
         cfg["llm"]["model"] = model
     if mode:
@@ -666,7 +735,10 @@ def create_engine(config_path: str | None = None, model: str | None = None, sess
     allowed = [c["name"] for c in cfg["llm"].get("choices") or [] if m in (c.get("modes") or ["regular", "kali"])]
     if allowed and cfg["llm"]["model"] not in allowed:  # e.g. --mode kali: only Sentinel Heretic
         cfg["llm"]["model"] = allowed[0]
-    return Engine(cfg, session_id=session_id)
+    e = Engine(cfg, session_id=session_id)
+    if cfg["llm"].get("keep_warm", True):
+        e.start_keep_warm()
+    return e
 
 
 __all__ = ["Engine", "EngineBusy", "GuiConfirmer", "create_engine", "ROOT"]

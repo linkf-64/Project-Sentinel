@@ -450,3 +450,24 @@ def test_tool_line_is_wide_enough(app, win):
     assert lab.contentsRect().width() >= need
     pad_v = lab.height() - lab.contentsRect().height()
     assert lab.heightForWidth(lab.width()) - pad_v < 2 * lab.fontMetrics().height()  # one line, no wrap
+
+
+def test_effort_box_per_model(app, win):
+    box = win.effort_box
+    assert [box.itemData(i) for i in range(box.count())] == ["low", "medium", "high"]
+    assert box.currentData() == win.engine.effort == "medium"
+    box.setCurrentIndex(box.findData("high"))
+    win.change_effort(box.currentIndex())
+    assert win.engine.effort == "high" and "Effort: High" in win.lbl_model.text()
+    first = win.engine.model
+    i = next(i for i in range(win.model_box.count())
+             if win.model_box.model().item(i).isEnabled() and win.model_box.itemData(i) != first)
+    win.model_box.setCurrentIndex(i)
+    win.change_model(i)
+    assert box.currentData() == "medium"           # other model: its own level
+    win.model_box.setCurrentIndex(win.model_box.findData(first))
+    win.change_model(win.model_box.currentIndex())
+    assert box.currentData() == "high"
+    win.set_busy(True)
+    assert not box.isEnabled()
+    win.set_busy(False)

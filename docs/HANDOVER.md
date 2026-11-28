@@ -180,6 +180,32 @@ thinking: all three models gave 0 reasoning characters. The gain comes from shor
 answers (mostly Qwen). The fine-tuned models already answer briefly, so their change
 is within run-to-run noise. Tests: `tests/agent/test_agent_loop.py` (quick answers section).
 
+### Effort levels (2026-11-28)
+
+Low / Medium / High drop-down next to the model (each model keeps its own level for the app run;
+start level `agent.effort.default`, or `--effort` for `gui.app` and `main.py`).
+Code: `agent/effort.py` (`apply_effort`), `Engine.effort` / `set_effort`, `MainWindow.change_effort`.
+
+| Level | Skill | Thinking | Tool rounds | Steps | max_tokens |
+|---|---|---|---|---|---|
+| Low | `agent/skills/effort_low.txt` | off | 1 | 3 | 300 |
+| Medium | quick-answers skill (per-model skills) | off | 3 | 8 | 1024 |
+| High | `agent/skills/effort_high.txt` | on (`reasoning_effort: high`, no guard) | 6 | 12 | 6000 |
+
+Measured 2026-11-28, sentinel-ft-heretic, regular mode, warm: low 2.4-4.5 s, medium 3.5-4.9 s,
+high 6.2-17.8 s. Probability question (2 red of 3 red + 5 blue): medium wrong (1/14), high right (3/28).
+Tests: `tests/agent/test_effort.py`, effort tests in `tests/gui/test_engine.py` and `test_app_smoke.py`.
+
+### Keep the model loaded (2026-11-28)
+
+A slow first reply was a model load (Ollama unloads after `OLLAMA_KEEP_ALIVE=30m`, and on a
+model switch): measured 33.9 s for "hi" cold, 3.0-3.5 s warm. Two models loaded at once
+(for example two app windows on different models) also forced swap: 15.9 s.
+Fix: `Engine.warm_llm()` / `start_keep_warm()` (`gui/engine.py`), started by `create_engine`.
+The app loads the model at start, unloads the old model and loads the new one on a switch, and
+refreshes it every `llm.keep_warm_every_s` (900 s) with `llm.keep_alive` ("60m"). Turn off with
+`llm.keep_warm: false`. Tests: keep-warm section in `tests/gui/test_engine.py`.
+
 ### SkillOpt skill tuning (2026-11-27)
 
 SkillOpt (Microsoft Research, MIT licence) improves the skill text for one model at a time.

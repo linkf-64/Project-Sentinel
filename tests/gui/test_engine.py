@@ -464,9 +464,19 @@ def test_kali_mode_refuses_other_models(engine):
     assert engine.model_label() == "Qwen 3.5 9B"
 
 
+class _CfgEngine(dict):
+    """Stands in for Engine in create_engine tests: is the cfg itself; records keep-warm."""
+    def __init__(self, cfg, session_id=None):
+        super().__init__(cfg)
+        self.warm = False
+
+    def start_keep_warm(self):
+        self.warm = True
+
+
 def test_create_engine_fits_model_to_mode(monkeypatch):
     import gui.engine as ge
-    monkeypatch.setattr(ge, "Engine", lambda cfg, session_id=None: cfg)
+    monkeypatch.setattr(ge, "Engine", _CfgEngine)
     cfg = ge.create_engine(model="sentinel-ft", mode="kali")
     assert cfg["llm"]["model"] == "sentinel-ft-heretic"
     cfg = ge.create_engine(model="sentinel-ft", mode="regular")
@@ -475,7 +485,7 @@ def test_create_engine_fits_model_to_mode(monkeypatch):
 
 def test_lock_mode_keeps_kali(monkeypatch):
     import gui.engine as ge
-    monkeypatch.setattr(ge, "Engine", lambda cfg, session_id=None: cfg)
+    monkeypatch.setattr(ge, "Engine", _CfgEngine)
     real = ge.load_config
 
     def locked(path=None):
@@ -518,3 +528,84 @@ def test_delete_several_sessions(engine):
     ids = {s["id"] for s in h.list_sessions()}
     assert keep in ids and not ({a, b, cur} & ids)
     assert new != cur and engine.session_id == new
+
+
+# ---------------------------------------------------------------- keep the model loaded
+class _Post:
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, url, json=None, timeout=None):
+        self.calls.append((url, json))
+        if self.fail:
+            raise OSError("ollama down")
+
+
+def test_warm_llm_loads_model_with_keep_alive(cfg):
+    post = _Post()
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=post)
+    e.warm_llm(wait=True)
+    url, body = post.calls[-1]
+    assert url.endswith("/api/generate") and "/v1" not in url
+    assert body == {"model": e.model, "keep_alive": cfg["llm"].get("keep_alive") or "60m"}
+    Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post(fail=True)).warm_llm(wait=True)
+
+
+def test_model_switch_unloads_old_and_warms_new(cfg):
+    post = _Post()
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=post)
+    e._keep_warm = True
+    old = e.model
+    new = next(c["name"] for c in cfg["llm"]["choices"] if c["name"] != old and "regular" in c["modes"])
+    e.set_model(new)
+    for _ in range(100):
+        if len(post.calls) >= 2:
+            break
+        time.sleep(0.02)
+    assert post.calls[0][1] == {"model": old, "keep_alive": 0}
+    assert post.calls[1][1]["model"] == new
+
+
+def test_no_warm_without_keep_warm(cfg):
+    post = _Post()
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=post)
+    new = next(c["name"] for c in cfg["llm"]["choices"] if c["name"] != e.model and "regular" in c["modes"])
+    e.set_model(new)
+    time.sleep(0.05)
+    assert post.calls == []
+
+
+def test_create_engine_starts_keep_warm(monkeypatch):
+    import gui.engine as ge
+    monkeypatch.setattr(ge, "Engine", _CfgEngine)
+    assert ge.create_engine(model="sentinel-ft", mode="regular").warm is True
+
+
+# ---------------------------------------------------------------- effort levels
+def test_effort_per_model_and_session_rebuild(cfg):
+    seen = []
+
+    def factory(c, confirmer, history, sid):
+        seen.append(c["agent"].get("effort_level"))
+        return FakeSession(c, confirmer, history, sid)
+
+    e = Engine(cfg, history=History(":memory:"), session_factory=factory)
+    assert e.effort == "medium" and seen[-1] == "medium"
+    sid = e.session_id
+    e.set_effort("low")
+    assert e.effort == "low" and seen[-1] == "low" and e.session_id == sid
+    first = e.model
+    other = next(c["name"] for c in cfg["llm"]["choices"] if c["name"] != first and "regular" in c["modes"])
+    e.set_model(other)
+    assert e.effort == "medium"                    # each model keeps its own level
+    e.set_effort("high")
+    e.set_model(first)
+    assert e.effort == "low" and seen[-1] == "low"
+    with pytest.raises(ValueError):
+        e.set_effort("max")
+
+
+def test_create_engine_effort_default(monkeypatch):
+    import gui.engine as ge
+    monkeypatch.setattr(ge, "Engine", _CfgEngine)
+    assert ge.create_engine(model="sentinel-ft", mode="regular", effort="high")["agent"]["effort"]["default"] == "high"

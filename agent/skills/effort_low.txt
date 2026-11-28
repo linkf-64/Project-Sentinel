@@ -1,0 +1,3 @@
+Skill: fastest answer.
+- Reply in one short sentence, two at most. No intro, no examples, no follow-up offer.
+- Answer from your own knowledge. Call a tool only if the answer depends on this computer, the user's notes or a scan, and then call one tool once.

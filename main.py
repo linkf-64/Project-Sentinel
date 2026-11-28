@@ -4,6 +4,7 @@
   uv run python main.py --text --speak    # typed chat, spoken replies (Piper)
   uv run python main.py --voice           # push-to-talk / VAD voice loop
   uv run python main.py --model NAME      # override llm.model for this run
+  uv run python main.py --effort low      # low | medium | high (speed vs depth)
 """
 from __future__ import annotations
 
@@ -150,6 +151,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--speak", action="store_true", help="with --text: speak replies")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=MODES, help="override agent.mode (regular | kali)")
+    ap.add_argument("--effort", choices=["low", "medium", "high"], help="effort level (default: agent.effort.default)")
     ap.add_argument("--session", help="resume a session id")
     ap.add_argument("--config", help="path to config.yaml")
     a = ap.parse_args(argv)
@@ -159,6 +161,8 @@ def main(argv: list[str] | None = None) -> None:
         cfg["llm"]["model"] = a.model
     if a.mode:
         cfg["agent"]["mode"] = a.mode
+    from agent.effort import apply_effort
+    cfg = apply_effort(cfg, a.effort)
     if a.voice:
         run_voice(cfg, a.session)
     else:
