@@ -196,12 +196,14 @@ class Bridge(QObject):
     voice_text = Signal(str)
     error = Signal(str)
     call = Signal(object)  # run an arbitrary callable on the UI thread
+    warm = Signal(str)     # model warm-up: "warming" | "ready" | "failed"
 
 
 # ------------------------------------------------------------------ chat widgets
 class Bubble(QFrame):
     """One chat message. Size is computed explicitly so streaming text always fits."""
     PAD_X, PAD_Y = 16, 11
+    SHIMMER = TEXT  # colour of the light band in the "Thinking" animation; apply_theme sets the model colour
 
     def __init__(self, role: str, text: str = "") -> None:
         super().__init__()
@@ -227,12 +229,12 @@ class Bubble(QFrame):
         self._typing_on = False
         self._typing_phase = 0
         self._typing_timer = QTimer(self)
-        self._typing_timer.setInterval(350)
+        self._typing_timer.setInterval(60)  # smooth sweep for the "Thinking" shimmer
         self._typing_timer.timeout.connect(self._tick_typing)
         if text:
             self.set_text(text)
         elif role == "assistant":
-            self.start_typing()  # animated dots until the first token arrives
+            self.start_typing()  # animated "Thinking" until the first token arrives
 
     def set_text(self, text: str) -> None:
         self.raw = text
@@ -287,14 +289,23 @@ class Bubble(QFrame):
         self._typing_timer.stop()
 
     def _tick_typing(self) -> None:
-        self._typing_phase = (self._typing_phase + 1) % 3
+        self._typing_phase += 1
         self._render_typing()
 
     def _render_typing(self) -> None:
-        dots = "&nbsp;".join(
-            f"<span style='color:{TEXT if self._typing_phase == i else FAINT};font-size:16px'>&#8226;</span>"
-            for i in range(3))
-        self.view.setHtml(f"<div style='line-height:135%'>{dots}</div>")
+        """The word "Thinking" with a band of light sweeping across it, a short pause, then again."""
+        word = "Thinking"
+        span = len(word) + 8                         # the sweep crosses the word, then pauses
+        pos = (self._typing_phase * 0.4) % span - 2  # centre of the light band, in letters
+        base, peak = QColor(MUTED), QColor(self.SHIMMER)
+        out = []
+        for i, ch in enumerate(word):
+            t = max(0.0, 1.0 - abs(i - pos) / 2.2)   # 1 at the centre of the band, 0 outside it
+            c = QColor(int(base.red() + (peak.red() - base.red()) * t),
+                       int(base.green() + (peak.green() - base.green()) * t),
+                       int(base.blue() + (peak.blue() - base.blue()) * t))
+            out.append(f"<span style='color:{c.name()}'>{ch}</span>")
+        self.view.setHtml(f"<div style='line-height:135%;font-weight:600'>{''.join(out)}</div>")
         self.fit()
 
     def fit(self, max_w: int | None = None) -> None:
@@ -811,7 +822,8 @@ class MainWindow(QMainWindow):
         for key, text in EFFORT_LABELS.items():
             self.effort_box.addItem(text, key)
         self.effort_box.setMinimumWidth(100)
-        self.effort_box.setToolTip("Low: fastest, one or two sentences, no thinking.\n"
+        self.effort_box.setToolTip("Auto: picks Low, Medium or High for each question (fast rules, no delay).\n"
+                                   "Low: fastest, one or two sentences, no thinking.\n"
                                    "Medium: normal answers (default).\n"
                                    "High: the model thinks first; slower, more complete answers for complex tasks.\n"
                                    "Each model keeps its own level.")
@@ -1039,6 +1051,8 @@ class MainWindow(QMainWindow):
         b.call.connect(lambda f: f())
 
         self.engine.on_state = b.state.emit
+        b.warm.connect(self.on_warm)
+        self.engine.on_warm = b.warm.emit
         self.engine.on_tool = b.tool.emit
         self.engine.confirmer.set_handler(lambda prompt, reply: b.confirm.emit(prompt, reply))
 
@@ -1165,8 +1179,12 @@ class MainWindow(QMainWindow):
     def update_status(self) -> None:
         from agent.effort import LABELS as EFFORT_LABELS
         self.sync_effort()
+        eff = EFFORT_LABELS.get(self.engine.effort, self.engine.effort)
+        picked = getattr(self.engine.session, "last_level", None) if self.engine.effort == "auto" else None
+        if picked:
+            eff += f" ({EFFORT_LABELS.get(picked, picked)})"
         self.lbl_model.setText(f"Model: {self.engine.model_label()}  |  {MODE_LABELS.get(self.engine.mode, self.engine.mode)}"
-                               f"  |  Effort: {EFFORT_LABELS.get(self.engine.effort, self.engine.effort)}")
+                               f"  |  Effort: {eff}")
         self.lbl_session.setText(f"Session: {self.engine.session_id}")
         label = STATE_LABELS.get(self._state, self._state)
         if self._state == "listening" and self.engine.ptt_supported() and not self._ptt_used:
@@ -1176,8 +1194,17 @@ class MainWindow(QMainWindow):
         self.state_dot.setStyleSheet(f"background:{dot}; border-radius:5px;")
         (self._dot_pulse.stop if self._state == "idle" else self._dot_pulse.start)()
         (self._mic_pulse.start if self._state in ("listening", "recording") else self._mic_pulse.stop)()
-        self.lbl_ollama.setText("Ollama: reachable" if self._ollama_ok else "Ollama: not reachable")
-        self.lbl_ollama.setStyleSheet(f"color: {ACCENT if self._ollama_ok else DANGER}")
+        warm = getattr(self.engine, "warm_state", "cold")
+        if not self._ollama_ok and warm != "warming":
+            self.lbl_ollama.setText("Ollama: not reachable")
+        elif warm == "warming":
+            self.lbl_ollama.setText("Model: warming up... (first reply waits until ready)")
+        elif warm == "ready":
+            self.lbl_ollama.setText("Model: ready")
+        else:
+            self.lbl_ollama.setText("Ollama: reachable")
+        bad = not self._ollama_ok and warm != "warming"
+        self.lbl_ollama.setStyleSheet(f"color: {DANGER if bad else (FAINT if warm == 'warming' else ACCENT)}")
         kali_txt = {"starting": "Kali: starting...", "ready": "Kali: ready", "failed": "Kali: not running"}
         self.lbl_kali.setVisible(self.engine.mode == "kali" and self._kali in kali_txt)
         self.lbl_kali.setText(kali_txt.get(self._kali, ""))
@@ -1421,6 +1448,7 @@ class MainWindow(QMainWindow):
     def apply_theme(self, theme: dict) -> None:
         """Recolour the app (background, surfaces, focus) and the robot logos for a model theme."""
         self._theme = theme
+        Bubble.SHIMMER = theme["accent"]  # "Thinking" sweeps in the model's colour
         app = QApplication.instance()
         app.setStyleSheet(build_qss(theme))
         pal = app.palette()
@@ -1453,12 +1481,15 @@ class MainWindow(QMainWindow):
         name = self.mode_box.currentData()
         if name == self.engine.mode:
             return
+        leaving_kali = self.engine.mode == "kali"
         try:
             self.engine.set_mode(name)
         except Exception as e:  # noqa: BLE001
             self.show_error(f"Cannot switch mode: {e}")
             self.mode_box.setCurrentIndex(self.mode_box.findData(self.engine.mode))
             return
+        if leaving_kali and name != "kali":
+            self.offer_vm_shutdown()
         self.fill_models()
         self._retheme()  # Kali mode can force a different model
         msg = f"Switched to {MODE_LABELS[name]}. " + MODE_HELP[name]
@@ -1468,6 +1499,34 @@ class MainWindow(QMainWindow):
         if name == "kali":
             self.start_kali()
         self.update_status()
+
+    def offer_vm_shutdown(self) -> None:
+        """Kali mode ended: free the VM's RAM if this app booted it (tools.kali.vm.shutdown_on_leave)."""
+        if not self.engine.vm_started_by_app():
+            return
+        policy = str(self.engine.cfg["tools"]["kali"].get("vm", {}).get("shutdown_on_leave", "ask")).lower()
+        if policy == "never":
+            return
+        if policy != "always":
+            ans = QMessageBox.question(
+                self, "Shut down the Kali VM?",
+                "Sentinel started the Kali VM for Kali mode. Shut it down now to free about 3 GB of RAM?\n\n"
+                "Kali mode starts it again when you need it (about a minute).",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if ans != QMessageBox.Yes:
+                return
+        call = self.bridge.call.emit
+
+        def done(ok: bool, msg: str) -> None:
+            def ui() -> None:
+                if ok:
+                    self._kali = ""
+                    self.notify(msg)
+                else:
+                    self.show_error(msg)
+                self.update_status()
+            call(ui)
+        self.engine.shutdown_vm(done)
 
     def start_kali(self) -> None:
         """Kali mode: start the Kali box (and lab targets, per tools.kali.autostart) in the background."""
@@ -1551,6 +1610,11 @@ class MainWindow(QMainWindow):
             self._confirm_dialog.reject()
 
     # ---- state / confirm
+    def on_warm(self, state: str) -> None:
+        if state == "ready":
+            self._ollama_ok = True
+        self.update_status()
+
     def on_state(self, state: str) -> None:
         if state == "listening" and self._ptt_used:
             state = "recording"  # a late engine update must not hide an active recording
@@ -1694,7 +1758,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--voice", action="store_true", help="start with voice mode on")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=list(MODE_LABELS), help=f"regular | kali (default: {START_MODE})")
-    ap.add_argument("--effort", choices=["low", "medium", "high"], help="start effort level for every model")
+    ap.add_argument("--effort", choices=["auto", "low", "medium", "high"], help="start effort level for every model")
     ap.add_argument("--config", help="path to config.yaml")
     a, qt_args = ap.parse_known_args(argv if argv is not None else sys.argv[1:])
     os.chdir(ROOT)
