@@ -17,9 +17,9 @@ llm:
   timeout_s: 600                         # first request on the iGPU processes ~3k prompt tokens
   tool_calling: "auto"                    # auto | native | json_fallback
   choices:                                # the app's model drop-down; modes = where the model may be used
-    - {label: "Qwen 3.5 9B", name: "qwen3.5:9b", modes: [regular]}
-    - {label: "Sentinel", name: "sentinel-ft", modes: [regular]}
-    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali]}
+    - {label: "Qwen 3.5 9B", name: "qwen3.5:9b", modes: [regular], description: "Stock Qwen 3.5. A quick general assistant."}
+    - {label: "Sentinel", name: "sentinel-ft", modes: [regular], description: "Your fine-tune, trained on your writeups and notes."}
+    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali], description: "Your fine-tune with refusals removed. Works in Kali mode."}
 
 agent:
   max_steps: 8
