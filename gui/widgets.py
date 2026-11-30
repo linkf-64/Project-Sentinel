@@ -39,6 +39,7 @@ _PATHS = {
     "right": '<path d="M9 6l6 6-6 6"/>',
     "search": '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
     "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "filter": '<path d="M4 6h16M7 12h10M10 18h4"/>',
     "puzzle": '<path d="M10 4a2 2 0 1 1 4 0v2h3a1 1 0 0 1 1 1v3h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1h-3v-2a2 2 0 1 0-4 '
               '0v2H7a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H6V7a1 1 0 0 1 1-1h3z"/>',
 }
@@ -651,6 +652,36 @@ class KaliPanel(QFrame):
 
 
 # ------------------------------------------------------------------ chat list row
+class ElidedLabel(QLabel):
+    """One line of text, cut with "…" to the width the label really has (measured when it paints)."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__(text)
+        self._full = text
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(10)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text
+        super().setText(text)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        r = self.contentsRect()
+        p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, self.fontMetrics().elidedText(self._full, Qt.ElideRight, r.width()))
+        p.end()
+
+
+def clean_title(text: str | None) -> str:
+    """A chat title on one line: markdown marks and line breaks removed."""
+    import re
+    t = re.sub(r"[`*_#>~|\[\]]+", "", text or "")
+    t = " ".join(t.split())
+    return t or "Untitled chat"
+
+
 class SessionRow(QWidget):
     """One chat in the list: a dot in the colour of the model it used (spinner while a reply runs), the title,
     and pin / more buttons that show on hover. An optional group label (Pinned, Today, ...) sits above it.
@@ -658,7 +689,7 @@ class SessionRow(QWidget):
 
     pin_clicked = Signal()
     more_clicked = Signal(QWidget)
-    HEIGHT, HEADER = 40, 30
+    HEIGHT, HEADER = 36, 32
     COLORS = {"hover": "#1c1c20", "sel": "#000000", "accent": "#ffffff"}  # set from the theme by the window
 
     def __init__(self, title: str, header: str = "", color: str | None = None, pinned: bool = False,
@@ -669,28 +700,23 @@ class SessionRow(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         if header:
-            h = QLabel(header.upper())
+            h = QLabel(header)
             h.setObjectName("sessGroup")
-            h.setContentsMargins(10, 10, 0, 4)
+            h.setContentsMargins(10, 12, 0, 4)
             lay.addWidget(h)
         self.pill = QFrame()
         self.pill.setObjectName("sessPill")
         self.pill.setFixedHeight(self.HEIGHT - 4)
         hl = QHBoxLayout(self.pill)
         hl.setContentsMargins(10, 0, 4, 0)
-        hl.setSpacing(10)
-        if running:
-            lead = Spinner(color or "#a0a0a8", 12)
-        else:
-            lead = QLabel()
-            lead.setFixedSize(8, 8)
-            lead.setStyleSheet(f"background: {color or '#4a4a52'}; border-radius: 4px;")
-        lead.setToolTip(tip)
-        hl.addWidget(lead, 0, Qt.AlignVCenter)
-        self._title = title
-        self.title = QLabel(title)
+        hl.setSpacing(8)
+        if running:  # a reply is being written in this chat
+            spin = Spinner(color or "#a0a0a8", 12)
+            spin.setToolTip("Sentinel is replying")
+            hl.addWidget(spin, 0, Qt.AlignVCenter)
+        self.title = ElidedLabel(clean_title(title))
         self.title.setObjectName("sessTitle")
-        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setToolTip(tip)
         hl.addWidget(self.title, 1)
         self.pin_btn = QToolButton()
         self.pin_btn.setObjectName("rowBtn")
@@ -775,6 +801,8 @@ class SessionRow(QWidget):
         self.pill.setProperty("sel", self._sel)
         self.pill.style().unpolish(self.pill)
         self.pill.style().polish(self.pill)
+        self.title.style().unpolish(self.title)
+        self.title.style().polish(self.title)
         self._hover_anim.stop()
         self._hover_anim.setStartValue(self._t)
         self._hover_anim.setEndValue(1.0 if self._hover else 0.0)
@@ -796,12 +824,6 @@ class SessionRow(QWidget):
         self._show_actions()
         self._restyle()
         super().leaveEvent(ev)
-
-    def resizeEvent(self, ev) -> None:  # noqa: N802
-        super().resizeEvent(ev)
-        fm = self.title.fontMetrics()
-        self.title.setText(fm.elidedText(self._title, Qt.ElideRight, max(20, self.title.width())))
-
 
 # ------------------------------------------------------------------ tools menu
 class ToggleSwitch(QAbstractButton):

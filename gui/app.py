@@ -225,7 +225,8 @@ QPushButton#suggest:hover {{ background: {SURFACE}; border-color: {GLOW}; }}
 QLabel#welcomeSub {{ color: {MUTED}; background: transparent; }}
 QWidget#sessRow, QWidget#sessRow QLabel {{ background: transparent; }}
 QLabel#sessDate {{ color: {MUTED}; font-size: 8.5pt; }}
-QLabel#health {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
+QLabel#health {{ color: {MUTED}; font-size: 8.5pt; background: transparent; padding: 8px 4px 0 4px;
+  border-top: 1px solid {BORDER}; }}
 QFrame#toolCard {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 12px; }}
 QFrame#toolCard[state="running"] {{ border-color: {GLOW}; }}
 QFrame#toolCard[state="failed"] {{ border-color: {DANGER}; }}
@@ -262,10 +263,20 @@ QPushButton#filt:hover {{ color: {TEXT}; }}
 QPushButton#filt:checked {{ background: {BG}; border-color: {BORDER2}; color: {TEXT}; }}
 QListWidget#sessions::item, QListWidget#sessions::item:hover, QListWidget#sessions::item:selected {{
   background: transparent; border: none; margin: 0; padding: 0; }}
-QLabel#sessGroup {{ color: {MUTED}; font-size: 8pt; font-weight: 700; letter-spacing: 1px; background: transparent; }}
+QLabel#sessGroup {{ color: {MUTED}; font-size: 8.5pt; font-weight: 600; background: transparent; }}
+QPushButton#newChat {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 8px 12px;
+  text-align: left; font-weight: 500; }}
+QPushButton#newChat:hover {{ background: {SURFACE2}; border-color: {GLOW}; }}
+QPushButton#newChat:disabled {{ color: {FAINT}; background: {BG}; border-color: {BORDER}; }}
+QLineEdit#chatSearch {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 10px; padding: 5px 4px; }}
+QLineEdit#chatSearch:focus {{ border-color: {GLOW}; }}
+QLabel#sessTitle {{ color: #c8c8ce; font-size: 10pt; background: transparent; }}
+QFrame#sessPill[sel="true"] QLabel#sessTitle {{ color: {TEXT}; }}
+QListWidget#sessions QScrollBar:vertical {{ width: 6px; margin: 0; background: transparent; }}
+QListWidget#sessions QScrollBar::handle:vertical {{ background: {BORDER2}; border-radius: 3px; min-height: 24px; }}
 QFrame#sessPill {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
 QFrame#sessPill[hover="true"] {{ background: {SURFACE2}; }}
-QFrame#sessPill[sel="true"] {{ background: {BG}; border-color: {BORDER2}; }}
+QFrame#sessPill[sel="true"] {{ border-color: transparent; }}
 QFrame#sessPill QLabel {{ background: transparent; }}
 QToolButton#rowBtn {{ background: transparent; border: none; border-radius: 7px; padding: 5px; }}
 QToolButton#rowBtn:hover {{ background: {SURFACE}; }}
@@ -1222,17 +1233,13 @@ class MainWindow(QMainWindow):
         sl.setContentsMargins(10, 12, 10, 10)
         sl.setSpacing(8)
         head = QHBoxLayout()
-        head.setContentsMargins(6, 0, 0, 0)
-        head.setSpacing(2)
-        title = QLabel("Chats")
-        title.setObjectName("sideTitle")
-        head.addWidget(title, 1)
-        self.new_btn = QPushButton()
-        self.new_btn.setObjectName("sideIcon")
-        self.new_btn.setFixedSize(36, 36)
-        self.new_btn.setIconSize(QSize(18, 18))
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        self.new_btn = QPushButton("New chat")
+        self.new_btn.setObjectName("newChat")
+        self.new_btn.setIconSize(QSize(16, 16))
         self.new_btn.setToolTip("New chat (Ctrl+N)")
-        head.addWidget(self.new_btn)
+        head.addWidget(self.new_btn, 1)
         self.collapse_btn = QToolButton()
         self.collapse_btn.setObjectName("iconBtn")
         self.collapse_btn.setIconSize(QSize(18, 18))
@@ -1243,22 +1250,21 @@ class MainWindow(QMainWindow):
         self.del_btn.setObjectName("trash")
         self.del_btn.hide()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search chats   (Ctrl+K)")
+        self.search.setObjectName("chatSearch")
+        self.search.setPlaceholderText("Search")
         self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Search chat titles and messages (Ctrl+K)")
+        self.search_icon = self.search.addAction(QIcon(), QLineEdit.LeadingPosition)
+        self.filter_action = self.search.addAction(QIcon(), QLineEdit.TrailingPosition)
+        self.filter_action.setToolTip("Show all chats, or only Kali or Regular chats")
+        self.filter_menu = QMenu(self)
+        self.filter_btns: dict[str, QAction] = {}
+        for key, text in (("all", "All chats"), ("kali", "Kali chats"), ("regular", "Regular chats")):
+            a = self.filter_menu.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(key == "all")
+            self.filter_btns[key] = a
         sl.addWidget(self.search)
-        frow = QHBoxLayout()
-        frow.setSpacing(4)
-        self.filter_btns: dict[str, QPushButton] = {}
-        for key, text in (("all", "All"), ("kali", "Kali"), ("regular", "Regular")):
-            b = QPushButton(text)
-            b.setObjectName("filt")
-            b.setCheckable(True)
-            b.setChecked(key == "all")
-            b.setToolTip("Show every chat" if key == "all" else f"Only chats used in {MODE_LABELS[key]}")
-            frow.addWidget(b)
-            self.filter_btns[key] = b
-        frow.addStretch(1)
-        sl.addLayout(frow)
         self.sessions = QListWidget()
         self.sessions.setObjectName("sessions")
         self.sessions.setWordWrap(True)
@@ -1376,8 +1382,11 @@ class MainWindow(QMainWindow):
         self.rail_expand.clicked.connect(self.expand_side)
         self.rail_new.clicked.connect(self.new_session)
         self.rail_search.clicked.connect(self.focus_chat_search)
-        for key, b in self.filter_btns.items():
-            b.clicked.connect(lambda _c=False, k=key: self.set_chat_filter(k))
+        for key, a in self.filter_btns.items():
+            a.triggered.connect(lambda _c=False, k=key: self.set_chat_filter(k))
+        self.filter_action.triggered.connect(
+            lambda: self.filter_menu.exec(self.search.mapToGlobal(self.search.rect().bottomRight())
+                                          - QPoint(self.filter_menu.sizeHint().width(), -4)))
         self.sessions.itemSelectionChanged.connect(self._sync_rows)
         self.tools_btn.clicked.connect(self.open_tools)
         self.tools_popup.toggled.connect(self.on_tool_switch)
@@ -1638,7 +1647,9 @@ class MainWindow(QMainWindow):
         self.mic_btn.setIcon(icon("mic", accent if self.engine.voice_active else MUTED))
         self.send_btn.setIcon(icon("send", "#ffffff"))
         self.stop_btn.setIcon(icon("stop", TEXT))
-        self.new_btn.setIcon(icon("pencil", MUTED, size=18))
+        self.new_btn.setIcon(icon("pencil", TEXT, size=16))
+        self.search_icon.setIcon(icon("search", MUTED, size=16))
+        self.filter_action.setIcon(icon("filter", accent if self._chat_filter != "all" else MUTED, size=16))
         self.collapse_btn.setIcon(icon("left", MUTED, size=18))
         self.rail_expand.setIcon(icon("right", MUTED))
         self.rail_new.setIcon(icon("pencil", MUTED))
@@ -1656,6 +1667,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             self.show_error(f"Session search failed: {e}")
             return
+        rows = [r for r in rows if r.get("n", 1)]  # a new chat appears once its first prompt is in
         cur = self.engine.session_id
         st = self.gui_state
         if self._chat_filter != "all":
@@ -1739,6 +1751,10 @@ class MainWindow(QMainWindow):
         self._chat_filter = key
         for k, b in self.filter_btns.items():
             b.setChecked(k == key)
+        accent = (self._theme or {}).get("accent", ACCENT)
+        self.filter_action.setIcon(icon("filter", accent if key != "all" else MUTED, size=16))
+        self.search.setPlaceholderText({"all": "Search", "kali": "Search Kali chats",
+                                        "regular": "Search Regular chats"}[key])
         self.refresh_sessions(animate=True)
 
     def toggle_pin(self, sid: str) -> None:
@@ -2202,7 +2218,7 @@ class MainWindow(QMainWindow):
         """Recolour the app (background, surfaces, focus) and the robot logos for a model theme."""
         self._theme = theme
         Bubble.SHIMMER = theme["accent"]  # "Thinking" sweeps in the model's colour
-        SessionRow.COLORS = {"hover": theme["surface2"], "sel": theme["bg"], "accent": theme["accent"]}
+        SessionRow.COLORS = {"hover": theme["surface2"], "sel": theme["border"], "accent": theme["accent"]}
         app = QApplication.instance()
         app.setStyleSheet(build_qss(theme))
         pal = app.palette()
@@ -2373,6 +2389,7 @@ class MainWindow(QMainWindow):
             return
         self.set_busy(True)
         self.refresh_sessions()  # the chat appears in the list with a spinner
+        QTimer.singleShot(500, self.refresh_sessions)  # once the first prompt is saved, the new chat gets its title
 
     def on_text(self, chunk: str) -> None:
         if self._assistant is None:
