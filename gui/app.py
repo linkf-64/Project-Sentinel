@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -25,6 +26,8 @@ from PySide6.QtWidgets import (
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
+from gui.widgets import KaliPanel, RobotWidget, ToolCard, dot_icon, icon
+from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_PATH = ROOT / "gui" / "assets" / "sentinel.svg"       # app/window icon (with its black card)
@@ -39,6 +42,10 @@ STATE_LABELS = {"idle": "Idle", "thinking": "Thinking", "tool": "Running tool", 
 MODE_LABELS = {"regular": "Regular mode", "kali": "Kali mode"}
 MODE_HELP = {"regular": "General assistant. No Kali container or scan tools.",
              "kali": "Pentest copilot. Kali container, lab and scan tools; active tools stay inside scope.yaml."}
+SUGGESTIONS = {  # welcome-page starters; clicking one fills the text box
+    "regular": ["Search my notes for kerberoasting", "Explain a CVE in plain words", "Draft a report section"],
+    "kali": ["What's in scope?", "Scan the lab network", "Search Exploit-DB for vsftpd 2.3.4"],
+}
 
 
 START_MODE = "regular"  # the app always starts in Regular mode (CLI: --mode kali)
@@ -155,8 +162,9 @@ QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar:horizontal {{ height: 10px; background: transparent; }}
 QScrollBar::handle:horizontal {{ background: {BORDER2}; border-radius: 4px; }}
-QFrame#bubbleUser {{ background: {ACCENT}; border: 1px solid {ACCENT}; border-radius: 16px; }}
-QFrame#bubbleAssistant {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 16px; }}
+QFrame#bubbleUser {{ background: {SURFACE2}; border: 1px solid {BORDER2}; border-radius: 16px;
+  border-bottom-right-radius: 4px; }}
+QFrame#bubbleAssistant {{ background: transparent; border: none; }}
 QFrame#bubbleError {{ background: {DANGER_BG}; border: 1px solid {DANGER}; border-radius: 12px; }}
 QFrame#bubbleUser QTextBrowser, QFrame#bubbleAssistant QTextBrowser, QFrame#bubbleError QTextBrowser {{
   background: transparent; border: none; padding: 0; }}
@@ -179,6 +187,60 @@ QLabel#welcomeBrand {{ color: {TEXT}; background: transparent; }}
 QLabel#welcomeInfo {{ color: {MUTED}; background: transparent; }}
 QWidget#edge {{ background: {BORDER}; }}
 QWidget#edge:hover {{ background: {BORDER2}; }}
+QToolButton#iconBtn {{ background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 7px; }}
+QToolButton#iconBtn:hover {{ background: {SURFACE}; border-color: {BORDER}; }}
+QToolButton#iconBtn:checked {{ background: {SURFACE}; border-color: {BORDER2}; }}
+QLabel#statusTop {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
+QComboBox#pill {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 17px; padding: 6px 14px;
+  min-height: 22px; }}
+QComboBox#pill:hover {{ border-color: {GLOW}; }}
+QFrame#segBox {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 19px; }}
+QPushButton#seg {{ background: transparent; border: none; border-radius: 15px; padding: 6px 16px; color: {MUTED};
+  font-weight: 500; }}
+QPushButton#seg:hover {{ color: {TEXT}; }}
+QPushButton#seg:checked {{ background: {SURFACE2}; color: {TEXT}; }}
+QPushButton#seg:disabled {{ color: {FAINT}; }}
+QFrame#composer {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 18px; }}
+QFrame#composer[focus="true"] {{ border-color: {GLOW}; }}
+QFrame#composer QPlainTextEdit {{ background: transparent; border: none; padding: 8px 0; font-size: 11pt; }}
+QPushButton#send {{ background: {GLOW}; border: none; border-radius: 12px; padding: 0; }}
+QPushButton#send:hover {{ background: {GLOW}; }}
+QPushButton#send:disabled {{ background: {SURFACE2}; }}
+QPushButton#stop {{ background: transparent; border: 1px solid {GLOW}; border-radius: 12px; padding: 0; }}
+QPushButton#stop:hover {{ background: {SURFACE2}; }}
+QPushButton#mic {{ background: transparent; border: 1px solid transparent; border-radius: 12px; padding: 0; }}
+QPushButton#mic:hover {{ background: {SURFACE2}; border-color: {BORDER}; }}
+QPushButton#mic[on="true"], QPushButton#mic:pressed {{ background: {SURFACE2}; border-color: {GLOW}; }}
+QLabel#hint {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
+QPushButton#suggest {{ background: transparent; border: 1px solid {BORDER2}; border-radius: 17px; padding: 8px 16px; }}
+QPushButton#suggest:hover {{ background: {SURFACE}; border-color: {GLOW}; }}
+QLabel#welcomeSub {{ color: {MUTED}; background: transparent; }}
+QWidget#sessRow, QWidget#sessRow QLabel {{ background: transparent; }}
+QLabel#sessDate {{ color: {MUTED}; font-size: 8.5pt; }}
+QLabel#health {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
+QFrame#toolCard {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 12px; }}
+QFrame#toolCard[state="running"] {{ border-color: {GLOW}; }}
+QFrame#toolCard[state="failed"] {{ border-color: {DANGER}; }}
+QFrame#toolCard QWidget {{ background: transparent; }}
+QWidget#toolHead:hover {{ background: {SURFACE2}; border-top-left-radius: 12px; border-top-right-radius: 12px; }}
+QLabel#toolName {{ font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace; font-weight: 600; }}
+QLabel#toolArgs, QLabel#toolMeta {{ color: {MUTED}; font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace;
+  font-size: 9pt; }}
+QToolButton#chev {{ background: transparent; border: none; padding: 4px; }}
+QFrame#toolCard QPlainTextEdit#toolOut {{ background: #050506; border: none; border-top: 1px solid {BORDER};
+  border-radius: 0; color: #d8d8de; font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace; font-size: 9pt;
+  padding: 8px 10px; }}
+QWidget#toolFoot {{ border-top: 1px solid {BORDER}; }}
+QFrame#toolCard QLabel#chip {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 2px 9px;
+  font-family: 'JetBrains Mono','DejaVu Sans Mono',monospace; font-size: 9pt; }}
+QPushButton#tbtn {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px;
+  color: {MUTED}; font-size: 9pt; }}
+QPushButton#tbtn:hover {{ color: {TEXT}; background: {SURFACE2}; border-color: {BORDER}; }}
+QFrame#kaliPanel {{ background: {SURFACE}; border-left: 1px solid {BORDER}; }}
+QFrame#kaliPanel QLabel {{ background: transparent; }}
+QLabel#panelHead {{ font-weight: 700; font-size: 9.5pt; letter-spacing: 1px; }}
+QLabel#panelMuted {{ color: {MUTED}; font-size: 9pt; }}
+QFrame#kaliPanel QLabel#runRow, QFrame#kaliPanel QLabel#findRow {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 10px; padding: 7px 10px; }}
 """
 
 
@@ -217,7 +279,9 @@ class Bubble(QFrame):
         self.view.document().setDocumentMargin(0)
         self.view.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(self.PAD_X, self.PAD_Y, self.PAD_X, self.PAD_Y)
+        self._px = 0 if role == "assistant" else self.PAD_X  # replies sit in the column without a bubble
+        lay.setContentsMargins(self._px, 4 if role == "assistant" else self.PAD_Y, self._px,
+                               4 if role == "assistant" else self.PAD_Y)
         lay.addWidget(self.view)
         self.raw = ""
         self.max_w = 700
@@ -260,7 +324,7 @@ class Bubble(QFrame):
             self._render_typing()
             return
         shown = self._shown_text()
-        color = {"error": DANGER, "user": ON_ACCENT}.get(self.role, TEXT)
+        color = DANGER if self.role == "error" else TEXT
         if self.role in ("user", "error"):
             from html import escape
             body = escape(shown).replace("\n", "<br>")
@@ -311,7 +375,7 @@ class Bubble(QFrame):
     def fit(self, max_w: int | None = None) -> None:
         if max_w:
             self.max_w = max_w
-        inner_max = max(120, self.max_w - 2 * self.PAD_X)
+        inner_max = max(120, self.max_w - 2 * self._px)
         doc = self.view.document()
         doc.setTextWidth(inner_max)
         ideal = int(doc.idealWidth()) + 6
@@ -319,7 +383,7 @@ class Bubble(QFrame):
         doc.setTextWidth(inner_w)
         h = int(doc.size().height()) + 4
         self.view.setFixedSize(inner_w, h)
-        self.setFixedWidth(inner_w + 2 * self.PAD_X)
+        self.setFixedWidth(inner_w + 2 * self._px)
 
 
 class ChatView(QScrollArea):
@@ -335,6 +399,7 @@ class ChatView(QScrollArea):
         self.lay.addStretch(1)
         self.setWidget(self.body)
         self.bubbles: list[Bubble] = []
+        self.cards: list[ToolCard] = []
         self._stick = True
         self.verticalScrollBar().valueChanged.connect(self._track)
         self.verticalScrollBar().rangeChanged.connect(self._range_changed)
@@ -347,8 +412,28 @@ class ChatView(QScrollArea):
         if self._stick:
             self.verticalScrollBar().setValue(hi)
 
+    COLUMN = 760  # width of the reading column
+
+    def _col(self) -> int:
+        return max(260, min(self.COLUMN, self.viewport().width() - 48))
+
     def _max_bubble(self) -> int:
-        return max(260, int(self.viewport().width() * 0.80) - 48)
+        return self._col()
+
+    def _bubble_w(self, role: str) -> int:
+        return int(self._col() * 0.8) if role == "user" else self._col()
+
+    def _center(self) -> None:
+        side = max(24, (self.viewport().width() - self._col()) // 2)
+        self.lay.setContentsMargins(side, 18, side, 18)
+
+    def add_tool_card(self, name: str, args_text: str, accent: str) -> ToolCard:
+        card = ToolCard(name, args_text, accent)
+        card.setFixedWidth(self._col())
+        self.cards.append(card)
+        self._add_row(card, "left")
+        self._stick = True
+        return card
 
     def _add_row(self, w: QWidget, align: str, grow: bool = True) -> None:
         row = QWidget()
@@ -364,7 +449,7 @@ class ChatView(QScrollArea):
 
     def add_message(self, role: str, text: str = "") -> Bubble:
         b = Bubble(role, text)
-        b.fit(self._max_bubble())
+        b.fit(self._bubble_w(role))
         self.bubbles.append(b)
         self._add_row(b, "right" if role == "user" else "left", grow=role != "assistant")
         self._stick = True
@@ -391,12 +476,15 @@ class ChatView(QScrollArea):
             if item.widget():
                 item.widget().deleteLater()
         self.bubbles.clear()
+        self.cards.clear()
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
-        mw = self._max_bubble()
+        self._center()
         for b in self.bubbles:
-            b.fit(mw)
+            b.fit(self._bubble_w(b.role))
+        for c in self.cards:
+            c.setFixedWidth(self._col())
 
     def texts(self) -> list[tuple[str, str]]:
         return [(b.role, b._shown_text()) for b in self.bubbles]
@@ -405,11 +493,20 @@ class ChatView(QScrollArea):
 class InputBox(QPlainTextEdit):
     """Enter sends, Shift+Enter inserts a newline."""
     submitted = Signal()
+    focus_changed = Signal(bool)
 
     def __init__(self) -> None:
         super().__init__()
-        self.setPlaceholderText("Ask Sentinel...  (Enter to send, Shift+Enter for a new line)")
-        self.setFixedHeight(64)
+        self.setPlaceholderText("Ask Sentinel anything")
+        self.setFixedHeight(56)
+
+    def focusInEvent(self, ev) -> None:  # noqa: N802
+        super().focusInEvent(ev)
+        self.focus_changed.emit(True)
+
+    def focusOutEvent(self, ev) -> None:  # noqa: N802
+        super().focusOutEvent(ev)
+        self.focus_changed.emit(False)
 
     def keyPressEvent(self, ev) -> None:  # noqa: N802
         if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not (ev.modifiers() & Qt.ShiftModifier):
@@ -725,7 +822,15 @@ class MainWindow(QMainWindow):
         self._installed: list[str] | None = None
         self._theme: dict | None = None
         self._switch_overlay: ModelSwitchOverlay | None = None
+        self._models_checked = False  # True after the first Ollama check (so the robot does not start "in error")
+        self._error_until = 0.0       # the robot shows its error face until this time after a failed turn
+        self._tool_name = ""
+        self._runs: list[dict] = []   # running tool cards: card, name, args, panel row, targets
         self._build_ui()
+        try:
+            self.kali_panel.set_scope(load_scope(self.engine.scope_text()))
+        except Exception:  # noqa: BLE001  (the radar is only a view; never block start)
+            pass
         self.apply_theme(theme_for(self.engine.model))  # colours + logo for the start model
         self.fill_models()
         self._wire()
@@ -759,25 +864,22 @@ class MainWindow(QMainWindow):
         self.move(g.x() + (g.width() - w) // 2, g.y() + (g.height() - h) // 2)
 
     def _brand_box(self) -> QWidget:
-        """Logo and wordmark for the middle of the top bar."""
+        """Living robot, wordmark and a short live status, for the left of the top bar."""
         box = QWidget()
         box.setObjectName("brandBox")
         row = QHBoxLayout(box)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        row.addStretch(1)
-        logo = QLabel()
-        logo.setObjectName("brandLogo")
-        self.brand_logo = logo
-        if MARK_PATH.exists():
-            logo.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(34, 34), self.devicePixelRatioF()))
-        logo.setFixedSize(34, 34)
-        row.addWidget(logo, 0, Qt.AlignVCenter)
+        self.brand_logo = RobotWidget(30)
+        row.addWidget(self.brand_logo, 0, Qt.AlignVCenter)
         text = QLabel()
         text.setObjectName("brand")
-        set_wordmark(text, "SENTINEL", 15, 3)
+        set_wordmark(text, "SENTINEL", 13, 3)
         row.addWidget(text, 0, Qt.AlignVCenter)
-        row.addStretch(1)
+        self.status_top = QLabel("Ready")
+        self.status_top.setObjectName("statusTop")
+        self.status_top.setMaximumWidth(180)
+        row.addWidget(self.status_top, 0, Qt.AlignVCenter)
         return box
 
     def _build_ui(self) -> None:
@@ -801,24 +903,34 @@ class MainWindow(QMainWindow):
         self.new_action.setShortcut(QKeySequence("Ctrl+N"))
         self.addAction(self.new_action)  # shortcut only; the button is "New chat" in the sidebar
 
-        # left: model and mode
+        # left: chat-list button, then the living robot, name and status (hidden on the welcome page)
         left = QWidget()
         ll = QHBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(8)
-        lab = QLabel("Model")
-        lab.setStyleSheet(f"color:{MUTED}")
-        ll.addWidget(lab)
+        self.side_btn = QToolButton()
+        self.side_btn.setObjectName("iconBtn")
+        self.side_btn.setCheckable(True)
+        self.side_btn.setIconSize(QSize(20, 20))
+        self.side_btn.setToolTip("Show the chat list and keep it open (Ctrl+K searches it)")
+        ll.addWidget(self.side_btn)
+        self.brand_box = self._brand_box()
+        ll.addWidget(self.brand_box)
+
+        # middle: model, effort and the Regular/Kali switch
+        center = QWidget()
+        cl0 = QHBoxLayout(center)
+        cl0.setContentsMargins(0, 0, 0, 0)
+        cl0.setSpacing(8)
         self.model_box = QComboBox()
+        self.model_box.setObjectName("pill")
         self.model_box.setEditable(False)
-        self.model_box.setMinimumWidth(170)
-        ll.addWidget(self.model_box)
-        ll.addSpacing(8)
-        lab = QLabel("Effort")
-        lab.setStyleSheet(f"color:{MUTED}")
-        ll.addWidget(lab)
+        self.model_box.setMinimumWidth(150)
+        self.model_box.setToolTip("Model. Each model has its own colour.")
+        cl0.addWidget(self.model_box)
         from agent.effort import LABELS as EFFORT_LABELS
         self.effort_box = QComboBox()
+        self.effort_box.setObjectName("pill")
         for key, text in EFFORT_LABELS.items():
             self.effort_box.addItem(text, key)
         self.effort_box.setMinimumWidth(100)
@@ -828,12 +940,8 @@ class MainWindow(QMainWindow):
                                    "High: the model thinks first; slower, more complete answers for complex tasks.\n"
                                    "Each model keeps its own level.")
         self.effort_box.setCurrentIndex(max(0, self.effort_box.findData(self.engine.effort)))
-        ll.addWidget(self.effort_box)
-        ll.addSpacing(8)
-        lab = QLabel("Mode")
-        lab.setStyleSheet(f"color:{MUTED}")
-        ll.addWidget(lab)
-        self.mode_box = QComboBox()
+        cl0.addWidget(self.effort_box)
+        self.mode_box = QComboBox(center)  # hidden: the Regular/Kali switch drives it
         for key, text in MODE_LABELS.items():
             self.mode_box.addItem(text, key)
         self.mode_box.setCurrentIndex(max(0, self.mode_box.findData(self.engine.mode)))
@@ -843,35 +951,45 @@ class MainWindow(QMainWindow):
                     self.mode_box.model().item(i).setEnabled(False)
                     self.mode_box.setItemData(i, "This machine runs Sentinel in "
                                               f"{MODE_LABELS.get(self.engine.locked_mode)} only.", Qt.ToolTipRole)
-        self.mode_box.setMinimumWidth(130)
-        self.mode_box.setToolTip("Regular: general assistant, no Kali or scan tools.\n"
-                                 "Kali: pentest copilot with the Kali container, lab and scan tools.")
-        ll.addWidget(self.mode_box)
+        self.mode_box.hide()
+        seg = QFrame()
+        seg.setObjectName("segBox")
+        sgl = QHBoxLayout(seg)
+        sgl.setContentsMargins(3, 3, 3, 3)
+        sgl.setSpacing(2)
+        self.mode_btns: dict[str, QPushButton] = {}
+        for key, text in (("regular", "Regular"), ("kali", "Kali")):
+            b = QPushButton(text)
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.setToolTip(MODE_HELP.get(key, ""))
+            b.clicked.connect(lambda _c=False, k=key: self.pick_mode(k))
+            sgl.addWidget(b)
+            self.mode_btns[key] = b
+        cl0.addWidget(seg)
 
-        # right: voice toggle and the Tools drop-down (Notes, Activity log, Scope)
+        # right: notes, activity log, scope, the Kali panel and voice, as icon buttons
         right = QWidget()
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(8)
-        self.voice_btn = QToolButton()
-        self.voice_btn.setObjectName("topBtn")
-        self.voice_btn.setDefaultAction(self.voice_action)
-        rl.addWidget(self.voice_btn)
-        self.tools_menu = QMenu(self)
-        for a in (self.notes_action, self.activity_action, self.scope_action):
-            self.tools_menu.addAction(a)
-        self.tools_btn = QToolButton()
-        self.tools_btn.setObjectName("topMenu")
-        self.tools_btn.setText("Tools")
-        self.tools_btn.setToolTip("Notes, activity log and scope")
-        self.tools_btn.setMenu(self.tools_menu)
-        self.tools_btn.setPopupMode(QToolButton.InstantPopup)
-        self.tools_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        rl.addWidget(self.tools_btn)
+        rl.setSpacing(4)
+        self.panel_action = QAction("Scope and findings panel", self)
+        self.panel_action.setCheckable(True)
+        self.panel_action.setChecked(True)
+        self.panel_action.setToolTip("Show or hide the scope radar and findings (Kali mode)")
+        self.icon_btns: dict[str, QToolButton] = {}
+        for key, act in (("notes", self.notes_action), ("activity", self.activity_action),
+                         ("scope", self.scope_action), ("panel", self.panel_action), ("mic", self.voice_action)):
+            b = QToolButton()
+            b.setObjectName("iconBtn")
+            b.setDefaultAction(act)
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            b.setIconSize(QSize(20, 20))
+            rl.addWidget(b)
+            self.icon_btns[key] = b
+        self.voice_btn = self.icon_btns["mic"]
 
-        # header: left ... right, with the logo and name floating in the exact middle
-        self.brand_box = self._brand_box()
-        header = CenteredHeader(left, self.brand_box, right)
+        header = CenteredHeader(left, center, right)
         tb.addWidget(header)
 
         shell = Shell()
@@ -887,18 +1005,19 @@ class MainWindow(QMainWindow):
         wl.setContentsMargins(40, 20, 40, 40)
         wl.setSpacing(0)
         wl.addStretch(3)
-        big = QLabel()
+        big = RobotWidget(132)  # the living robot
         self.welcome_logo = big
-        if MARK_PATH.exists():
-            big.setPixmap(QIcon(str(MARK_PATH)).pixmap(QSize(96, 96), self.devicePixelRatioF()))
-        big.setFixedSize(96, 96)
         wl.addWidget(big, 0, Qt.AlignHCenter)
         wl.addSpacing(14)
         name = QLabel()
         name.setObjectName("welcomeBrand")
         set_wordmark(name, "SENTINEL", 30, 6)
         wl.addWidget(name, 0, Qt.AlignHCenter)
-        wl.addSpacing(30)
+        wl.addSpacing(6)
+        self.welcome_sub = QLabel()
+        self.welcome_sub.setObjectName("welcomeSub")
+        wl.addWidget(self.welcome_sub, 0, Qt.AlignHCenter)
+        wl.addSpacing(24)
         holder = QWidget()
         holder.setMaximumWidth(900)
         holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -915,13 +1034,36 @@ class MainWindow(QMainWindow):
         self.welcome_info.setWordWrap(True)
         self.welcome_info.setAlignment(Qt.AlignHCenter)
         wl.addWidget(self.welcome_info)
+        wl.addSpacing(10)
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        chips.addStretch(1)
+        self.suggest_btns: list[QPushButton] = []
+        for _ in range(3):
+            b = QPushButton()
+            b.setObjectName("suggest")
+            b.clicked.connect(lambda _c=False, btn=b: self.use_suggestion(btn.text()))
+            chips.addWidget(b)
+            self.suggest_btns.append(b)
+        chips.addStretch(1)
+        wl.addLayout(chips)
+        wl.addSpacing(12)
+        fine = QLabel("Risky actions always ask you before they run.")
+        fine.setObjectName("hint")
+        fine.setAlignment(Qt.AlignHCenter)
+        wl.addWidget(fine)
         wl.addStretch(4)
         self.stack.addWidget(welcome)
 
         # chat page: messages, input bar at the bottom
         chatpage = QWidget()
         chatpage.setObjectName("root")
-        cl = QVBoxLayout(chatpage)
+        crow = QHBoxLayout(chatpage)
+        crow.setContentsMargins(0, 0, 0, 0)
+        crow.setSpacing(0)
+        chatcol = QWidget()
+        chatcol.setObjectName("root")
+        cl = QVBoxLayout(chatcol)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         self.chat = ChatView()
@@ -929,42 +1071,65 @@ class MainWindow(QMainWindow):
         self.chat_slot = QVBoxLayout()
         self.chat_slot.setContentsMargins(0, 0, 0, 0)
         cl.addLayout(self.chat_slot)
+        crow.addWidget(chatcol, 1)
+        self.kali_panel = KaliPanel()  # scope radar + findings, Kali mode only
+        self.kali_panel.hide()
+        crow.addWidget(self.kali_panel)
         self.stack.addWidget(chatpage)
 
         bar = QWidget()
         bar.setObjectName("root")
         bl = QVBoxLayout(bar)
-        bl.setContentsMargins(20, 8, 20, 14)
-        bl.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        bl.setContentsMargins(20, 8, 20, 12)
+        bl.setSpacing(6)
+        self.composer = QFrame()  # one rounded box: text, mic, and Send (Stop while busy)
+        self.composer.setObjectName("composer")
+        self.composer.setMaximumWidth(ChatView.COLUMN + 40)
+        row = QHBoxLayout(self.composer)
+        row.setContentsMargins(16, 6, 6, 6)
+        row.setSpacing(6)
         self.input = InputBox()
+        self.input.focus_changed.connect(lambda on: self._set_prop(self.composer, "focus", on))
         row.addWidget(self.input, 1)
-        col = QVBoxLayout()
-        col.setSpacing(6)
-        self.send_btn = QPushButton("Send")
-        self.send_btn.setObjectName("primary")
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("danger")
-        self.stop_btn.setToolTip("Kill switch: stops the reply, the running tool and speech")
-        col.addWidget(self.send_btn)
-        col.addWidget(self.stop_btn)
-        row.addLayout(col)
-        self.mic_btn = QPushButton("Mic")
+        self.mic_btn = QPushButton()
         self.mic_btn.setObjectName("mic")
+        self.mic_btn.setFixedSize(42, 42)
+        self.mic_btn.setIconSize(QSize(20, 20))
         self.mic_btn.setToolTip("Click to switch voice mode on or off. When voice mode is on, "
                                 "hold Mic (or Ctrl+Alt+Space) while you talk, then release.")
-        self.mic_btn.setFixedWidth(64)
-        row.addWidget(self.mic_btn)
-        bl.addLayout(row)
-        opts = QHBoxLayout()
+        row.addWidget(self.mic_btn, 0, Qt.AlignBottom)
+        self.send_btn = QPushButton()
+        self.send_btn.setObjectName("send")
+        self.send_btn.setFixedSize(42, 42)
+        self.send_btn.setIconSize(QSize(20, 20))
+        self.send_btn.setToolTip("Send (Enter)")
+        row.addWidget(self.send_btn, 0, Qt.AlignBottom)
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("stop")
+        self.stop_btn.setFixedSize(42, 42)
+        self.stop_btn.setIconSize(QSize(16, 16))
+        self.stop_btn.setToolTip("Kill switch: stops the reply, the running tool and speech")
+        row.addWidget(self.stop_btn, 0, Qt.AlignBottom)
+        crow2 = QHBoxLayout()
+        crow2.addStretch(1)
+        crow2.addWidget(self.composer, 100)
+        crow2.addStretch(1)
+        bl.addLayout(crow2)
+        optw = QWidget()
+        optw.setMaximumWidth(ChatView.COLUMN + 40)
+        opts = QHBoxLayout(optw)
+        opts.setContentsMargins(8, 0, 8, 0)
         self.speak_box = QCheckBox("Speak replies")
         opts.addWidget(self.speak_box)
         opts.addStretch(1)
-        hint = QLabel("Risky actions always ask you to type  confirm.")
-        hint.setStyleSheet(f"color:{FAINT}")
+        hint = QLabel("Enter to send  ·  Shift+Enter for a new line")
+        hint.setObjectName("hint")
         opts.addWidget(hint)
-        bl.addLayout(opts)
+        crow3 = QHBoxLayout()
+        crow3.addStretch(1)
+        crow3.addWidget(optw, 100)
+        crow3.addStretch(1)
+        bl.addLayout(crow3)
         self.bar = bar
 
         # chat list: hidden; slides in when the mouse touches the left edge of the window
@@ -977,11 +1142,11 @@ class MainWindow(QMainWindow):
         side = QWidget(shell)
         side.setObjectName("sidebar")
         side.setAttribute(Qt.WA_StyledBackground, True)
-        side.setFixedWidth(300)
+        side.setFixedWidth(260)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(14, 16, 14, 12)
         sl.setSpacing(10)
-        self.new_btn = QPushButton("+  New chat")
+        self.new_btn = QPushButton("New chat")
         self.new_btn.setToolTip("Start a new chat (Ctrl+N)")
         self.new_btn.setObjectName("primary")
         self.del_btn = QPushButton()
@@ -1007,11 +1172,16 @@ class MainWindow(QMainWindow):
         self.sessions.setToolTip("Click: open. Ctrl+click or Shift+click: select several. "
                                  "F2: rename. Delete: delete the selected chats.")
         sl.addWidget(self.sessions, 1)
+        self.health_lbl = QLabel()
+        self.health_lbl.setObjectName("health")
+        self.health_lbl.setWordWrap(True)
+        sl.addWidget(self.health_lbl)
         side.hide()
         self.side = side
         shell.sidebar = side
         self._welcome: bool | None = None
         self._side_leave = 0
+        self._side_pinned = False
         self.show_welcome(True)
 
         sb = self.statusBar()
@@ -1026,6 +1196,7 @@ class MainWindow(QMainWindow):
         self.lbl_kali = QLabel()
         for w in (self.lbl_model, self.lbl_session, self.lbl_state, self.lbl_ollama, self.lbl_kali):
             sb.addWidget(w)
+        sb.hide()  # the robot and the status next to it replace the status bar (labels stay for the log/tests)
         self._dot_pulse = Pulse(self.state_dot, lo=0.25, hi=1.0, dur=900)
         self._mic_pulse = Pulse(self.mic_btn, lo=0.55, hi=1.0, dur=800)
         self._lift_send = HoverLift(self.send_btn)        # soft glow on hover
@@ -1082,6 +1253,10 @@ class MainWindow(QMainWindow):
         self.activity_action.triggered.connect(lambda: self._show(self.activity_dlg))
         self.scope_action.triggered.connect(lambda: self._show(self.scope_dlg))
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.show_sidebar(True), self.search.setFocus()))
+        self.side_btn.toggled.connect(self.toggle_side_pin)
+        self.panel_action.toggled.connect(lambda _on: self.update_status())
+        self.kali_panel.report_requested.connect(self.build_report)
+        self.kali_panel.scope_requested.connect(self.scope_action.trigger)
 
     @staticmethod
     def _show(dlg: QDialog) -> None:
@@ -1134,7 +1309,15 @@ class MainWindow(QMainWindow):
             self.welcome_info.setText("")
         self.input.setFocus()
 
-    def show_sidebar(self, on: bool) -> None:
+    def toggle_side_pin(self, on: bool) -> None:
+        """The chat-list button: keep the list open next to the chat (it still slides in on the left edge)."""
+        self._side_pinned = on
+        self.shell.lay.setContentsMargins(self.side.width() if on else 0, 0, 0, 0)
+        self.show_sidebar(on, force=True)
+
+    def show_sidebar(self, on: bool, force: bool = False) -> None:
+        if not on and self._side_pinned and not force:
+            return  # pinned open with the chat-list button
         self._side_leave = 0
         w, h = self.side.width(), self.shell.height()
         if on:
@@ -1158,6 +1341,8 @@ class MainWindow(QMainWindow):
             if self.isActiveWindow() and self.shell.rect().contains(p) and p.x() <= 6:
                 self.show_sidebar(True)
             return
+        if self._side_pinned:
+            return
         busy_ui = QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None
         if busy_ui or self.search.hasFocus() or self.side.geometry().adjusted(0, 0, 24, 0).contains(p):
             self._side_leave = 0
@@ -1169,6 +1354,9 @@ class MainWindow(QMainWindow):
     def set_busy(self, busy: bool) -> None:
         self.stop_btn.setEnabled(busy)
         self.send_btn.setEnabled(not busy)
+        self.stop_btn.setVisible(busy)  # Stop replaces Send while a reply runs
+        self.send_btn.setVisible(not busy)
+        self._sync_mode_btns(busy)
         self.model_box.setEnabled(not busy)
         self.effort_box.setEnabled(not busy)
         self.mode_box.setEnabled(not busy)
@@ -1209,6 +1397,88 @@ class MainWindow(QMainWindow):
         self.lbl_kali.setVisible(self.engine.mode == "kali" and self._kali in kali_txt)
         self.lbl_kali.setText(kali_txt.get(self._kali, ""))
         self.lbl_kali.setStyleSheet(f"color: {DANGER if self._kali == 'failed' else ACCENT}")
+        self._update_chrome()
+
+    ROBOT_FACES = {"thinking": "thinking", "tool": "tool", "listening": "listening", "recording": "listening",
+                   "speaking": "speaking", "transcribing": "thinking", "loading": "thinking"}
+
+    def _update_chrome(self) -> None:
+        """The robot's face, the status next to it, the health line, the mode switch, welcome text, Kali panel."""
+        warm = getattr(self.engine, "warm_state", "cold")
+        ollama_down = self._models_checked and not self._ollama_ok and warm != "warming"
+        kali = self.engine.mode == "kali"
+        face = self.ROBOT_FACES.get(self._state, "idle")
+        if face == "idle" and (ollama_down or time.monotonic() < self._error_until):
+            face = "error"
+        for robot in (self.brand_logo, self.welcome_logo):
+            robot.set_state(face)
+        if self._state == "idle":
+            label = "Warming up the model" if warm == "warming" else ("Starting Kali" if kali and self._kali == "starting"
+                                                                       else "Ready")
+        elif self._state == "tool" and self._tool_name:
+            label = f"Running {self._tool_name}"
+        elif self._state == "listening" and self.engine.ptt_supported() and not self._ptt_used:
+            label = "Listening (hold Mic to talk)"
+        else:
+            label = STATE_LABELS.get(self._state, self._state)
+        problem = "Ollama not reachable" if ollama_down else ("Kali not running" if kali and self._kali == "failed" else "")
+        self.status_top.setText(problem or label)
+        self.status_top.setStyleSheet(f"color: {DANGER}" if problem else "")
+        health = ["Ollama not reachable" if ollama_down else ("Model warming up" if warm == "warming" else "Ollama running")]
+        if kali:
+            health.append({"starting": "Kali starting", "ready": "Kali running",
+                           "failed": "Kali not running"}.get(self._kali, "Kali not started"))
+        self.health_lbl.setText("  ·  ".join(health))
+        self._sync_mode_btns(self.engine.busy)
+        self.welcome_sub.setText(f"{MODE_LABELS.get(self.engine.mode, self.engine.mode)}  ·  {self.engine.model_label()}")
+        for b, text in zip(self.suggest_btns, SUGGESTIONS.get(self.engine.mode, SUGGESTIONS["regular"])):
+            b.setText(text)
+        self.icon_btns["panel"].setVisible(kali)
+        self.kali_panel.setVisible(kali and self.panel_action.isChecked())
+
+    def _sync_mode_btns(self, busy: bool = False) -> None:
+        for key, b in self.mode_btns.items():
+            i = self.mode_box.findData(key)
+            b.setChecked(key == self.engine.mode)
+            b.setEnabled(not busy and i >= 0 and self.mode_box.model().item(i).isEnabled())
+
+    def pick_mode(self, key: str) -> None:
+        """The Regular/Kali switch: same path as choosing the mode in the (hidden) mode box."""
+        i = self.mode_box.findData(key)
+        if i >= 0 and key != self.engine.mode and self.mode_box.model().item(i).isEnabled():
+            self.mode_box.setCurrentIndex(i)
+            self.change_mode(i)
+        self._sync_mode_btns(self.engine.busy)
+
+    def use_suggestion(self, text: str) -> None:
+        self.input.setPlainText(text)
+        from PySide6.QtGui import QTextCursor
+        self.input.moveCursor(QTextCursor.End)
+        self.input.setFocus()
+
+    def build_report(self) -> None:
+        """Kali panel: ask Sentinel to write a report from the findings of this chat."""
+        if self.engine.busy or not self.kali_panel.findings:
+            return
+        self.send_text(self.kali_panel.report_prompt())
+
+    @staticmethod
+    def _set_prop(w: QWidget, name: str, value) -> None:
+        w.setProperty(name, value)
+        w.style().unpolish(w)
+        w.style().polish(w)
+
+    def _set_icons(self, accent: str) -> None:
+        self.side_btn.setIcon(icon("sidebar", MUTED, accent))
+        self.notes_action.setIcon(icon("notes", MUTED))
+        self.activity_action.setIcon(icon("activity", MUTED))
+        self.scope_action.setIcon(icon("scope", MUTED))
+        self.panel_action.setIcon(icon("panel", MUTED, accent))
+        self.voice_action.setIcon(icon("mic", MUTED, accent))
+        self.mic_btn.setIcon(icon("mic", accent if self.engine.voice_active else MUTED))
+        self.send_btn.setIcon(icon("send", "#ffffff"))
+        self.stop_btn.setIcon(icon("stop", TEXT))
+        self.new_btn.setIcon(icon("plus", ON_ACCENT, size=16))
 
     # ---- sessions
     def refresh_sessions(self) -> None:
@@ -1226,16 +1496,22 @@ class MainWindow(QMainWindow):
             it = QListWidgetItem()
             it.setData(Qt.UserRole, r["id"])
             it.setData(Qt.UserRole + 1, r["title"])
-            it.setSizeHint(QSize(0, 56))
+            it.setSizeHint(QSize(0, 40))
+            it.setToolTip(sub)
             self.sessions.addItem(it)
-            title = r["title"] if len(r["title"]) < 46 else r["title"][:45] + "..."
-            lab = QLabel(f"<div style='font-size:10.5pt'>{escape(title)}</div>"
-                         f"<div style='font-size:8.5pt;color:{FAINT}'>{escape(sub[:70])}</div>")
-            lab.setTextFormat(Qt.RichText)
-            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
-            lab.setContentsMargins(10, 2, 8, 2)
-            lab.setStyleSheet("background: transparent;")
-            self.sessions.setItemWidget(it, lab)
+            row = QWidget()
+            row.setObjectName("sessRow")
+            row.setAttribute(Qt.WA_TransparentForMouseEvents)
+            hl = QHBoxLayout(row)
+            hl.setContentsMargins(10, 0, 10, 0)
+            hl.setSpacing(8)
+            t = QLabel()
+            t.setText(t.fontMetrics().elidedText(r["title"], Qt.ElideRight, 160))
+            hl.addWidget(t, 1)
+            d = QLabel(str(r.get("date") or "").split(" ")[0])
+            d.setObjectName("sessDate")
+            hl.addWidget(d)
+            self.sessions.setItemWidget(it, row)
             if r["id"] == cur:
                 self.sessions.setCurrentItem(it)
 
@@ -1248,6 +1524,8 @@ class MainWindow(QMainWindow):
             self.show_error(str(e))
             return
         self.chat.clear()
+        self.kali_panel.clear_session()
+        self._runs.clear()
         self._assistant = None
         self.show_welcome(True)
         self.refresh_sessions()
@@ -1366,6 +1644,8 @@ class MainWindow(QMainWindow):
             self.show_error(f"Cannot open session: {e}")
             return
         self.chat.clear()
+        self.kali_panel.clear_session()
+        self._runs.clear()
         self._assistant = None
         self.show_welcome(False)
         self.show_sidebar(False)
@@ -1383,6 +1663,7 @@ class MainWindow(QMainWindow):
         def ok(res) -> None:
             names, reachable = res
             self._ollama_ok = reachable
+            self._models_checked = True
             self._installed = names if reachable else None
             self.fill_models()
             self.update_status()
@@ -1399,6 +1680,7 @@ class MainWindow(QMainWindow):
         for c in choices:
             box.addItem(c["label"], c["name"])
             i = box.count() - 1
+            box.setItemIcon(i, dot_icon(theme_for(c["name"])["accent"]))
             tip = c["name"]
             if not c["allowed"]:
                 tip = f"Does not work in {MODE_LABELS.get(self.engine.mode, self.engine.mode)}. Use {', '.join(allowed)}."
@@ -1456,9 +1738,10 @@ class MainWindow(QMainWindow):
                           (QPalette.AlternateBase, theme["surface"]), (QPalette.Button, theme["bg"])):
             pal.setColor(role, QColor(col))
         app.setPalette(pal)
-        dpr = self.devicePixelRatioF()
-        self.brand_logo.setPixmap(logo_pixmap(theme["accent"], 34, dpr))
-        self.welcome_logo.setPixmap(logo_pixmap(theme["accent"], 96, dpr))
+        self.brand_logo.set_accent(theme["accent"])
+        self.welcome_logo.set_accent(theme["accent"])
+        self.kali_panel.set_accent(theme["accent"])
+        self._set_icons(theme["accent"])
         self.setWindowIcon(QIcon(logo_pixmap(theme["accent"], 256, 1.0, card=True)))
 
     def _retheme(self) -> None:
@@ -1579,14 +1862,48 @@ class MainWindow(QMainWindow):
         self._assistant.append(chunk)
 
     def on_tool(self, phase: str, name: str, args) -> None:
+        """A tool run becomes a card in the chat; in Kali mode it also pings the radar and fills Findings."""
+        from gui.engine import _compact_args
+        accent = (self._theme or {}).get("accent", ACCENT)
+        argd = args if isinstance(args, dict) else {}
+        radar = self.kali_panel.radar
         if phase == "start":
-            from gui.engine import _compact_args
-            self.chat.add_tool_line(f"tool: {name}({_compact_args(args)})")
-            # next assistant text goes into a fresh bubble after the tool line
+            # next assistant text goes into a fresh bubble after the tool card
             if self._assistant is not None and not self._assistant.raw.strip():
                 self._assistant.stop_typing()
                 self._assistant.setVisible(False)
             self._assistant = None
+            card = self.chat.add_tool_card(name, _compact_args(args), accent)
+            card.activity_requested.connect(lambda: self._show(self.activity_dlg))
+            targets = targets_from_args(argd)
+            row = self.kali_panel.run_started(f"{name} → {targets[0]}" if targets else name)
+            for t in targets:
+                if t in radar.blips:
+                    radar.touch(t, radar.blips[t]["kind"])
+            self._runs.append({"card": card, "name": name, "args": argd, "row": row, "targets": targets})
+            self._tool_name = name
+            self.update_status()
+        elif phase == "end":
+            run = next((r for r in reversed(self._runs) if r["name"] == name), None)
+            if run is None:
+                return
+            self._runs.remove(run)
+            try:
+                rec = read_audit_record(self.engine.audit_path(), name, argd or None)
+            except Exception:  # noqa: BLE001  (display only)
+                rec = None
+            findings = parse_findings(name, (rec or {}).get("output", ""), argd)
+            run["card"].finish(rec, findings, accent)
+            kind = scope_kind((rec or {}).get("scope_decision"))
+            for t in run["targets"]:
+                if kind in ("in", "out", "excluded"):
+                    radar.touch(t, {"in": "in", "out": "out", "excluded": "excl"}[kind])
+                radar.release(t)
+            where = {"in": "in scope", "out": "outside scope", "excluded": "excluded target"}.get(kind, "")
+            meta = "  ·  ".join(x for x in (where, run["card"].meta.text()) if x)
+            self.kali_panel.run_finished(run["row"], meta, kind in ("out", "excluded"))
+            self.kali_panel.add_findings([f for f in findings if f.get("text") and not f.get("chip_only")], name)
+            self._tool_name = ""
 
     def on_done(self, reply) -> None:
         a = self._assistant
@@ -1597,6 +1914,8 @@ class MainWindow(QMainWindow):
             if a is not None and a.raw == self._turn_text:
                 a.setVisible(False)
             self.chat.add_error(msg)
+            self._error_until = time.monotonic() + 4
+            QTimer.singleShot(4100, self.update_status)
         elif a is not None and not a.raw.strip():
             a.setVisible(False)
         self._assistant = None
@@ -1642,6 +1961,8 @@ class MainWindow(QMainWindow):
         else:
             self.engine.stop_voice()
         self.mic_btn.setChecked(on)
+        self._set_prop(self.mic_btn, "on", on)
+        self.mic_btn.setIcon(icon("mic", (self._theme or {}).get("accent", ACCENT) if on else MUTED))
 
     def on_voice_text(self, text: str) -> None:
         if self.engine.busy:
