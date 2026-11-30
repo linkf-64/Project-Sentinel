@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
-from gui.widgets import KaliPanel, RobotWidget, SessionRow, ToolCard, ToolsPopup, dot_icon, icon
+from gui.widgets import KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup, dot_icon, icon
 from gui.state import GuiState, date_group
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 
@@ -43,6 +43,11 @@ STATE_LABELS = {"idle": "Idle", "thinking": "Thinking", "tool": "Running tool", 
 MODE_LABELS = {"regular": "Regular mode", "kali": "Kali mode"}
 MODE_HELP = {"regular": "General assistant. No Kali container or scan tools.",
              "kali": "Pentest copilot. Kali container, lab and scan tools; active tools stay inside scope.yaml."}
+MODEL_BLURBS = {  # opening screen; a "description" in llm.choices overrides these
+    "qwen": "Stock Qwen 3.5. A quick general assistant.",
+    "sentinel": "Your fine-tune, trained on your writeups and notes.",
+    "heretic": "Your fine-tune with refusals removed. Works in Kali mode.",
+}
 SUGGESTIONS = {  # welcome-page starters; clicking one fills the text box
     "regular": ["Search my notes for kerberoasting", "Explain a CVE in plain words", "Draft a report section"],
     "kali": ["What's in scope?", "Scan the lab network", "Search Exploit-DB for vsftpd 2.3.4"],
@@ -59,6 +64,8 @@ LLM_FAIL_MARK = "the language model failed"
 # only for danger and errors.
 BG, SURFACE, SURFACE2 = "#000000", "#111113", "#1c1c20"
 BORDER, BORDER2 = "#24242a", "#3a3a42"
+NEUTRAL_THEME = {"key": "neutral", "name": "Sentinel", "accent": "#ffffff", "bg": BG, "surface": SURFACE,
+                 "surface2": SURFACE2, "border": BORDER, "border2": BORDER2}  # before a model is chosen
 TEXT, MUTED, FAINT = "#f2f2f2", "#a0a0a8", "#6e6e76"
 DANGER = "#ff3b4a"
 DANGER_BG = "#2a0b0f"  # error bubble / trash hover background
@@ -241,6 +248,11 @@ QFrame#kaliPanel {{ background: {SURFACE}; border-left: 1px solid {BORDER}; }}
 QFrame#kaliPanel QLabel {{ background: transparent; }}
 QLabel#panelHead {{ font-weight: 700; font-size: 9.5pt; letter-spacing: 1px; }}
 QLabel#panelMuted {{ color: {MUTED}; font-size: 9pt; }}
+QLabel#pickSub {{ color: {MUTED}; font-size: 12pt; background: transparent; }}
+QLabel#pickHint, QLabel#pickKey {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
+QLabel#pickName {{ font-size: 13pt; font-weight: 600; background: transparent; }}
+QLabel#pickBlurb {{ color: {MUTED}; font-size: 10pt; background: transparent; }}
+QLabel#pickTags {{ color: {TEXT}; font-size: 9pt; background: transparent; }}
 QLabel#sideTitle {{ font-size: 12pt; font-weight: 600; background: transparent; }}
 QPushButton#sideIcon {{ background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 0; }}
 QPushButton#sideIcon:hover {{ background: {SURFACE2}; border-color: {BORDER}; }}
@@ -441,6 +453,7 @@ class ChatView(QScrollArea):
         self._stick = True
         self.verticalScrollBar().valueChanged.connect(self._track)
         self.verticalScrollBar().rangeChanged.connect(self._range_changed)
+        self.next_anim: int | None = None  # None: normal entrance; -1: none; >= 0: entrance after that many ms
 
     def _track(self, v: int) -> None:
         sb = self.verticalScrollBar()
@@ -483,7 +496,11 @@ class ChatView(QScrollArea):
         if align != "right":
             h.addStretch(1)
         self.lay.insertWidget(self.lay.count() - 1, row)
-        (grow_in if grow else fade_in)(row)  # entrance animation for the new message
+        delay = self.next_anim
+        if delay is None:
+            (grow_in if grow else fade_in)(row)  # entrance animation for the new message
+        elif delay >= 0:
+            (grow_in if grow else fade_in)(row, delay=delay)
 
     def add_message(self, role: str, text: str = "") -> Bubble:
         b = Bubble(role, text)
@@ -844,7 +861,7 @@ class CenteredHeader(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine, start_voice: bool = False) -> None:
+    def __init__(self, engine, start_voice: bool = False, pick_model: bool = False) -> None:
         super().__init__()
         self.engine = engine
         self.bridge = Bridge()
@@ -870,12 +887,15 @@ class MainWindow(QMainWindow):
         self._runs: list[dict] = []   # running tool cards: card, name, args, panel row, targets
         self.gui_state = GuiState.for_history(engine.history)  # pins, mode/model per chat, tools switched off
         self._chat_filter = "all"
+        self._seen_sids: set[str] | None = None  # chats already listed (new ones get a glow)
         self._build_ui()
         try:
             self.kali_panel.set_scope(load_scope(self.engine.scope_text()))
         except Exception:  # noqa: BLE001  (the radar is only a view; never block start)
             pass
-        self.apply_theme(theme_for(self.engine.model))  # colours + logo for the start model
+        self._pick_model = pick_model  # True: the opening screen asks which model to use; nothing loads before
+        self._picker: ModelPicker | None = None
+        self.apply_theme(NEUTRAL_THEME if pick_model else theme_for(self.engine.model))
         self.fill_models()
         self._wire()
         self.refresh_sessions()
@@ -894,6 +914,8 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         if start_voice:
             QTimer.singleShot(300, lambda: self.voice_action.setChecked(True))
+        if pick_model:
+            self.show_model_picker()
 
     # ---- construction
     def _fit_to_screen(self, w: int, h: int) -> None:
@@ -1330,7 +1352,7 @@ class MainWindow(QMainWindow):
         self.new_btn.clicked.connect(self.new_session)
         self.new_action.triggered.connect(self.new_session)
         self.search.textChanged.connect(lambda _t: self._debounce.start())
-        self._debounce.timeout.connect(self.refresh_sessions)
+        self._debounce.timeout.connect(lambda: self.refresh_sessions(animate=True))
         self.sessions.itemClicked.connect(self.open_item)
         self.sessions.customContextMenuRequested.connect(self.session_menu)
         self.del_btn.clicked.connect(lambda: self.delete_items(self.selected_items()))
@@ -1463,6 +1485,7 @@ class MainWindow(QMainWindow):
             self.side.setGeometry(-w, 0, w, h)
             self.side.show()
             self.side.raise_()
+            self._animate_rows()  # rows follow the panel in, one after another
             slide_geometry(self.side, QRect(-w, 0, w, h), QRect(0, 0, w, h))
         else:
             if not self.side.isVisible():
@@ -1623,8 +1646,10 @@ class MainWindow(QMainWindow):
         self.tools_btn.setIcon(icon("puzzle", MUTED, size=18))
 
     # ---- sessions
-    def refresh_sessions(self) -> None:
-        """Chats grouped Pinned / Today / Yesterday / Previous 7 days / Older, one row per chat."""
+    def refresh_sessions(self, animate: bool = False) -> None:
+        """Chats grouped Pinned / Today / Yesterday / Previous 7 days / Older, one row per chat.
+        animate: rows fade in one after another (filter, search). A chat that is new since the last refresh
+        always slides in with a short glow."""
         q = self.search.text().strip()
         try:
             rows = self.engine.search_sessions(q)
@@ -1659,12 +1684,25 @@ class MainWindow(QMainWindow):
             self.sessions.addItem(it)
             self.sessions.setItemWidget(it, row)
             row.pin_clicked.connect(lambda s_=sid: self.toggle_pin(s_))
+            if animate and self.sessions.count() <= 14:
+                row.animate_in(22 * (self.sessions.count() - 1))
+            elif self._seen_sids is not None and sid not in self._seen_sids:
+                row.animate_in()
+                row.flash()
             row.more_clicked.connect(lambda btn, i=it: self.row_menu(i, btn))
             if sid == cur:
                 self.sessions.setCurrentItem(it)
         self.sessions.blockSignals(False)
         self._sync_rows()
         self._fill_rail(ordered)
+        if not q and self._chat_filter == "all":
+            self._seen_sids = {r["id"] for r in rows}
+
+    def _animate_rows(self) -> None:
+        for i in range(min(14, self.sessions.count())):
+            w = self.sessions.itemWidget(self.sessions.item(i))
+            if w is not None:
+                w.animate_in(22 * i)
 
     def _sync_rows(self) -> None:
         for i in range(self.sessions.count()):
@@ -1701,7 +1739,7 @@ class MainWindow(QMainWindow):
         self._chat_filter = key
         for k, b in self.filter_btns.items():
             b.setChecked(k == key)
-        self.refresh_sessions()
+        self.refresh_sessions(animate=True)
 
     def toggle_pin(self, sid: str) -> None:
         self.gui_state.toggle_pin(sid)
@@ -2076,11 +2114,15 @@ class MainWindow(QMainWindow):
         self._assistant = None
         self.show_welcome(False)
         self.show_sidebar(False)
-        for m in msgs:
+        n = len(msgs)
+        for i, m in enumerate(msgs):
+            k = i - (n - 12)  # the last 12 messages come in one after another; older ones appear at once
+            self.chat.next_anim = k * 45 if k >= 0 else -1
             if m["role"] == "tool":
                 self.chat.add_tool_line("tool: " + m["text"])
             else:
                 self.chat.add_message(m["role"], m["text"])
+        self.chat.next_anim = None
         for b in self.chat.bubbles:
             b.flush()
         self.update_status()
@@ -2094,6 +2136,8 @@ class MainWindow(QMainWindow):
             self._installed = names if reachable else None
             self.fill_models()
             self.update_status()
+            if self._picker is not None:
+                self._picker.update_cards(self._picker_states())
 
         self.run_bg(self.engine.list_models, ok, lambda e: None)
 
@@ -2158,6 +2202,7 @@ class MainWindow(QMainWindow):
         """Recolour the app (background, surfaces, focus) and the robot logos for a model theme."""
         self._theme = theme
         Bubble.SHIMMER = theme["accent"]  # "Thinking" sweeps in the model's colour
+        SessionRow.COLORS = {"hover": theme["surface2"], "sel": theme["bg"], "accent": theme["accent"]}
         app = QApplication.instance()
         app.setStyleSheet(build_qss(theme))
         pal = app.palette()
@@ -2185,6 +2230,50 @@ class MainWindow(QMainWindow):
 
     def _switch_finished(self) -> None:
         self._switch_overlay = None
+        self.input.setFocus()
+
+    # ---- opening screen: choose a model
+    def _picker_states(self) -> dict:
+        out = {}
+        for c in self.engine.model_choices(self._installed):
+            reason = "" if c["allowed"] else f"Not for {MODE_LABELS.get(self.engine.mode, self.engine.mode)}"
+            if not c["installed"]:
+                reason = "Not installed in Ollama"
+            out[c["name"]] = (c["allowed"] and c["installed"], reason)
+        return out
+
+    def show_model_picker(self) -> None:
+        cfg_choices = {c["name"]: c for c in (self.engine.cfg["llm"].get("choices") or [])}
+        states = self._picker_states()
+        cards = []
+        for c in self.engine.model_choices(self._installed):
+            th = theme_for(c["name"])
+            cc = cfg_choices.get(c["name"], {})
+            modes = [MODE_LABELS.get(m, m).replace(" mode", "") for m in (cc.get("modes") or list(MODE_LABELS))]
+            enabled, reason = states[c["name"]]
+            cards.append({"name": c["name"], "label": c["label"], "accent": th["accent"], "modes": modes,
+                          "blurb": cc.get("description") or MODEL_BLURBS.get(th["key"], ""),
+                          "enabled": enabled, "reason": reason})
+        mark = QLabel()
+        mark.setObjectName("welcomeBrand")
+        set_wordmark(mark, "SENTINEL", 24, 7)
+        self._picker = ModelPicker(self, cards, mark)
+        self._picker.chosen.connect(self.choose_model)
+        self._picker.destroyed.connect(lambda *_: setattr(self, "_picker", None))
+        self._picker.start()
+
+    def choose_model(self, name: str) -> None:
+        """The opening screen's choice: load that model, colour the app for it, start keeping it warm."""
+        if name != self.engine.model:
+            try:
+                self.engine.set_model(name)
+            except Exception as e:  # noqa: BLE001
+                self.show_error(f"Cannot use {name}: {e}")
+        self.fill_models()
+        self.apply_theme(theme_for(self.engine.model))
+        if self._pick_model and self.engine.cfg["llm"].get("keep_warm", True):
+            self.engine.start_keep_warm()  # held back until now, so only the chosen model loads
+        self.update_status()
         self.input.setFocus()
 
     def change_mode(self, _idx: int) -> None:
@@ -2515,13 +2604,20 @@ def main(argv: list[str] | None = None) -> int:
     a, qt_args = ap.parse_known_args(argv if argv is not None else sys.argv[1:])
     os.chdir(ROOT)
     app = make_app([sys.argv[0], *qt_args])
+    pick = a.model is None  # no --model: the opening screen asks which model to use
     try:
-        from gui.engine import create_engine
-        engine = create_engine(a.config, a.model, mode=a.mode or START_MODE, effort=a.effort)
+        from gui import engine as engine_mod
+        keep_warm = engine_mod.Engine.start_keep_warm
+        if pick:  # do not load the config's default model before the user has chosen one
+            engine_mod.Engine.start_keep_warm = lambda self: None
+        try:
+            engine = engine_mod.create_engine(a.config, a.model, mode=a.mode or START_MODE, effort=a.effort)
+        finally:
+            engine_mod.Engine.start_keep_warm = keep_warm
     except Exception as e:  # noqa: BLE001
         QMessageBox.critical(None, "Sentinel", f"Cannot start the engine:\n{type(e).__name__}: {e}")
         return 1
-    win = MainWindow(engine, start_voice=a.voice)
+    win = MainWindow(engine, start_voice=a.voice, pick_model=pick)
     win.show()
     return app.exec()
 

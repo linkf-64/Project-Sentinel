@@ -659,6 +659,7 @@ class SessionRow(QWidget):
     pin_clicked = Signal()
     more_clicked = Signal(QWidget)
     HEIGHT, HEADER = 40, 30
+    COLORS = {"hover": "#1c1c20", "sel": "#000000", "accent": "#ffffff"}  # set from the theme by the window
 
     def __init__(self, title: str, header: str = "", color: str | None = None, pinned: bool = False,
                  running: bool = False, tip: str = "") -> None:
@@ -706,7 +707,61 @@ class SessionRow(QWidget):
         hl.addWidget(self.more_btn)
         lay.addWidget(self.pill)
         self.pinned, self._hover, self._sel = pinned, False, False
+        self._t, self._flash = 0.0, 0.0  # hover amount and "new chat" flash, 0..1
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._set_t)
+        self._flash_anim = QVariantAnimation(self)
+        self._flash_anim.setDuration(1100)
+        self._flash_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._flash_anim.valueChanged.connect(self._set_flash)
         self._show_actions()
+        self._paint_bg()
+
+    # ---- motion
+    def _set_t(self, v) -> None:
+        self._t = float(v)
+        self._paint_bg()
+
+    def _set_flash(self, v) -> None:
+        self._flash = float(v)
+        self._paint_bg()
+
+    def _paint_bg(self) -> None:
+        """Background of the row: eased hover tint, the selected colour, plus a fading accent flash."""
+        sel, hov, acc = (QColor(self.COLORS[k]) for k in ("sel", "hover", "accent"))
+        if self._sel:
+            c, a = sel, 255
+        else:
+            c, a = hov, int(255 * self._t)
+        if self._flash > 0:
+            f = 0.35 * self._flash
+            c = QColor(int(c.red() + (acc.red() - c.red()) * f), int(c.green() + (acc.green() - c.green()) * f),
+                       int(c.blue() + (acc.blue() - c.blue()) * f))
+            a = max(a, int(255 * f * 2))
+        self.pill.setStyleSheet(f"QFrame#sessPill {{ background: rgba({c.red()},{c.green()},{c.blue()},{a}); }}")
+
+    def animate_in(self, delay: int = 0) -> None:
+        """Fade in while sliding a few pixels from the left (staggered by the caller)."""
+        from gui.anim import fade_in
+        fade_in(self, dur=260, delay=delay)
+        lay = self.layout()
+        lay.setContentsMargins(14, 0, 0, 0)
+        slide = QVariantAnimation(self)
+        slide.setDuration(300)
+        slide.setStartValue(14)
+        slide.setEndValue(0)
+        slide.setEasingCurve(QEasingCurve.OutCubic)
+        slide.valueChanged.connect(lambda v: lay.setContentsMargins(int(v), 0, 0, 0))
+        QTimer.singleShot(max(0, delay), slide.start)
+
+    def flash(self) -> None:
+        """A soft accent glow that fades out: this chat was just created."""
+        self._flash_anim.stop()
+        self._flash_anim.setStartValue(1.0)
+        self._flash_anim.setEndValue(0.0)
+        self._flash_anim.start()
 
     def row_height(self) -> int:
         return self.HEIGHT + (self.HEADER if self.layout().count() > 1 else 0)
@@ -720,6 +775,11 @@ class SessionRow(QWidget):
         self.pill.setProperty("sel", self._sel)
         self.pill.style().unpolish(self.pill)
         self.pill.style().polish(self.pill)
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._t)
+        self._hover_anim.setEndValue(1.0 if self._hover else 0.0)
+        self._hover_anim.start()
+        self._paint_bg()
 
     def set_selected(self, on: bool) -> None:
         self._sel = on
@@ -997,3 +1057,288 @@ class ToolsPopup(QFrame):
                 name.setProperty("off", True)
         return row
 
+
+
+# ------------------------------------------------------------------ opening screen: choose a model
+class ModelCard(QAbstractButton):
+    """One model on the opening screen: its robot in the model's colour, name, a line about it, the modes it
+    works in. Hover or keyboard focus wakes the robot and lights the card in the model's colour."""
+
+    hovered = Signal(str)  # accent colour
+
+    def __init__(self, info: dict, number: int) -> None:
+        super().__init__()
+        self.info, self.accent = info, info["accent"]
+        self.setFixedSize(260, 330)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName(f"{info['label']}. {info['blurb']}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(34, 36, 34, 30)
+        lay.setSpacing(10)
+        self.robot = RobotWidget(104)
+        self.robot.set_accent(self.accent)
+        lay.addWidget(self.robot, 0, Qt.AlignHCenter)
+        lay.addSpacing(6)
+        name = QLabel(info["label"])
+        name.setObjectName("pickName")
+        name.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(name)
+        blurb = QLabel(info["blurb"])
+        blurb.setObjectName("pickBlurb")
+        blurb.setAlignment(Qt.AlignHCenter)
+        blurb.setWordWrap(True)
+        lay.addWidget(blurb)
+        lay.addStretch(1)
+        self.tags = QLabel()
+        self.tags.setObjectName("pickTags")
+        self.tags.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(self.tags)
+        self.key = QLabel(f"Press {number}")
+        self.key.setObjectName("pickKey")
+        self.key.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(self.key)
+        for w in (self.robot, name, blurb, self.tags, self.key):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._t = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._set_t)
+        self.set_state(info.get("enabled", True), info.get("reason", ""))
+
+    def set_state(self, enabled: bool, reason: str) -> None:
+        self.setEnabled(enabled)
+        tags = " · ".join(self.info.get("modes", []))
+        self.tags.setText(reason or tags)
+        self.setToolTip(reason)
+        self.update()
+
+    def _set_t(self, v) -> None:
+        self._t = float(v)
+        self.update()
+
+    def _light(self, on: bool) -> None:
+        if not self.isEnabled():
+            return
+        self.robot.set_state("listening" if on else "idle")
+        self._anim.stop()
+        self._anim.setStartValue(self._t)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+        if on:
+            self.hovered.emit(self.accent)
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self._light(True)
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        if not self.hasFocus():
+            self._light(False)
+        super().leaveEvent(ev)
+
+    def focusInEvent(self, ev) -> None:  # noqa: N802
+        self._light(True)
+        super().focusInEvent(ev)
+
+    def focusOutEvent(self, ev) -> None:  # noqa: N802
+        if not self.underMouse():
+            self._light(False)
+        super().focusOutEvent(ev)
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(ev)
+
+    def sizeHint(self):  # noqa: N802
+        return QSize(260, 330)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.4)
+        acc, t = QColor(self.accent), self._t
+        r = QRectF(12, 12, self.width() - 24, self.height() - 24)
+        if t > 0:  # soft glow around the card
+            for i in range(6, 0, -1):
+                g = QColor(acc)
+                g.setAlpha(int(14 * t * (7 - i) / 6))
+                p.setPen(Qt.NoPen)
+                p.setBrush(g)
+                p.drawRoundedRect(r.adjusted(-i * 2, -i * 2, i * 2, i * 2), 20 + i * 2, 20 + i * 2)
+        base = QColor(14, 14, 17)
+        fill = QColor(int(base.red() + (acc.red() - base.red()) * 0.08 * t),
+                      int(base.green() + (acc.green() - base.green()) * 0.08 * t),
+                      int(base.blue() + (acc.blue() - base.blue()) * 0.08 * t))
+        edge = QColor(42, 42, 48)
+        edge = QColor(int(edge.red() + (acc.red() - edge.red()) * t), int(edge.green() + (acc.green() - edge.green()) * t),
+                      int(edge.blue() + (acc.blue() - edge.blue()) * t))
+        p.setBrush(fill)
+        p.setPen(QPen(edge, 1.5))
+        p.drawRoundedRect(r, 20, 20)
+        p.end()
+
+
+class ModelPicker(QWidget):
+    """The opening screen: choose the model before anything loads. Covers the whole window.
+
+    Keys 1-3 pick a model, arrows move between cards, Enter or Space picks the focused one.
+    `chosen(name)` fires as the screen starts to fade, so the themed app shows through."""
+
+    chosen = Signal(str)
+
+    def __init__(self, parent: QWidget, cards: list[dict], wordmark: QLabel) -> None:
+        super().__init__(parent)
+        self.setObjectName("picker")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._glow, self._strength, self._done = QColor("#ffffff"), 0.0, False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(40, 40, 40, 40)
+        lay.setSpacing(0)
+        lay.addStretch(3)
+        self.head = QWidget()
+        hl = QVBoxLayout(self.head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(10)
+        hl.addWidget(wordmark, 0, Qt.AlignHCenter)
+        sub = QLabel("Choose a model to start")
+        sub.setObjectName("pickSub")
+        hl.addWidget(sub, 0, Qt.AlignHCenter)
+        lay.addWidget(self.head)
+        lay.addSpacing(36)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addStretch(1)
+        self.cards: list[ModelCard] = []
+        for i, info in enumerate(cards, 1):
+            c = ModelCard(info, i)
+            c.clicked.connect(lambda _c=False, card=c: self.choose(card))
+            c.hovered.connect(self._tint)
+            row.addWidget(c)
+            self.cards.append(c)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addSpacing(28)
+        self.hint = QLabel("You can switch models any time from the top bar.")
+        self.hint.setObjectName("pickHint")
+        lay.addWidget(self.hint, 0, Qt.AlignHCenter)
+        lay.addStretch(4)
+        self._tint_anim = QVariantAnimation(self)
+        self._tint_anim.setDuration(420)
+        self._tint_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._tint_anim.valueChanged.connect(self._set_strength)
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+
+    # ---- appearance
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        from PySide6.QtCore import QEvent
+        if obj is self.parent() and ev.type() == QEvent.Resize:
+            self.setGeometry(self.parent().rect())
+        return False
+
+    def _set_strength(self, v) -> None:
+        self._strength = float(v)
+        self.update()
+
+    def _tint(self, color: str) -> None:
+        """Light the background in the colour of the card under the mouse (or with keyboard focus)."""
+        self._glow = QColor(color)
+        self._tint_anim.stop()
+        self._tint_anim.setStartValue(self._strength * 0.4)
+        self._tint_anim.setEndValue(1.0)
+        self._tint_anim.start()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#000000"))
+        if self._strength > 0:
+            c = QPointF(self.width() / 2, self.height() * 0.55)
+            g = QRadialGradient(c, max(self.width(), self.height()) * 0.55)
+            a0 = QColor(self._glow)
+            a0.setAlpha(int(60 * self._strength))
+            a1 = QColor(self._glow)
+            a1.setAlpha(0)
+            g.setColorAt(0, a0)
+            g.setColorAt(1, a1)
+            p.fillRect(self.rect(), QBrush(g))
+        p.end()
+
+    # ---- behaviour
+    def start(self) -> None:
+        from gui.anim import fade_in
+        self.show()
+        self.raise_()
+        fade_in(self.head, dur=420)
+        for i, c in enumerate(self.cards):
+            fade_in(c, dur=380, delay=120 + 90 * i)
+        fade_in(self.hint, dur=400, delay=120 + 90 * len(self.cards))
+        first = next((c for c in self.cards if c.isEnabled()), None)
+        (first or self).setFocus()
+
+    def update_cards(self, states: dict) -> None:
+        """states: name -> (enabled, reason). Called when the installed models are known."""
+        for c in self.cards:
+            if c.info["name"] in states:
+                c.set_state(*states[c.info["name"]])
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        k = ev.key()
+        if Qt.Key_1 <= k <= Qt.Key_9:
+            i = k - Qt.Key_1
+            if i < len(self.cards) and self.cards[i].isEnabled():
+                self.choose(self.cards[i])
+            return
+        if k in (Qt.Key_Left, Qt.Key_Right):
+            enabled = [c for c in self.cards if c.isEnabled()]
+            if enabled:
+                cur = next((i for i, c in enumerate(enabled) if c.hasFocus()), -1)
+                step = 1 if k == Qt.Key_Right else -1
+                enabled[(cur + step) % len(enabled)].setFocus()
+            return
+        super().keyPressEvent(ev)
+
+    def choose(self, card: "ModelCard") -> None:
+        """The picked card stays lit and its robot starts thinking; the others fade; then the screen fades away."""
+        if self._done or not card.isEnabled():
+            return
+        self._done = True
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+        from PySide6.QtCore import QPropertyAnimation
+        card.robot.set_state("thinking")
+        self._tint(card.accent)
+        for c in self.cards:
+            if c is not card:
+                eff = QGraphicsOpacityEffect(c)
+                c.setGraphicsEffect(eff)
+                a = QPropertyAnimation(eff, b"opacity", c)
+                a.setDuration(220)
+                a.setStartValue(1.0)
+                a.setEndValue(0.15)
+                a.start()
+
+        def leave() -> None:
+            self.chosen.emit(card.info["name"])
+            eff = QGraphicsOpacityEffect(self)
+            self.setGraphicsEffect(eff)
+            a = QPropertyAnimation(eff, b"opacity", self)
+            a.setDuration(380)
+            a.setStartValue(1.0)
+            a.setEndValue(0.0)
+            a.setEasingCurve(QEasingCurve.InCubic)
+            a.finished.connect(self._gone)
+            a.start()
+
+        QTimer.singleShot(420, leave)
+
+    def _gone(self) -> None:
+        try:
+            self.parent().removeEventFilter(self)
+        except RuntimeError:
+            pass
+        self.hide()
+        self.deleteLater()

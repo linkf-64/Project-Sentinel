@@ -59,7 +59,7 @@ def fade_in(widget: QWidget, dur: int = 240, delay: int = 0) -> None:
         anim.start()
 
 
-def grow_in(widget: QWidget, dur: int = 260) -> None:
+def grow_in(widget: QWidget, dur: int = 260, delay: int = 0) -> None:
     """Reveal `widget` by growing its height from 0 while fading in.
 
     Reads as the row sliding into place. Only use on rows whose content size is
@@ -102,7 +102,7 @@ def grow_in(widget: QWidget, dur: int = 260) -> None:
         grp.start()
 
     # Let the layout assign a real sizeHint before we measure the target height.
-    QTimer.singleShot(0, _start)
+    QTimer.singleShot(max(0, delay), _start)
 
 
 def slide_geometry(widget: QWidget, start: QRect, end: QRect, dur: int = 220,
