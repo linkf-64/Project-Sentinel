@@ -90,3 +90,48 @@ def test_robot_poses_are_valid_svg_and_move():
     assert robot_pose("thinking", 0.0)["eye_dx"] != robot_pose("thinking", 0.7)["eye_dx"]     # eyes scan
     assert robot_pose("tool", 0.0)["tip"] != robot_pose("tool", 0.35)["tip"]                  # antenna blinks
     assert robot_pose("speaking", 0.0)["bars"] != robot_pose("speaking", 0.2)["bars"]         # grille moves
+
+
+# ---- gui/state.py: pins, chat info, tool switches (Qt-free)
+def test_gui_state_round_trip(tmp_path):
+    from gui.state import GuiState
+    p = tmp_path / "gui_state.json"
+    st = GuiState(p)
+    assert st.toggle_pin("a") is True and st.toggle_pin("b") is True and st.data["pinned"] == ["b", "a"]
+    st.note_chat("a", "kali", "sentinel-ft-heretic")
+    st.set_tool("host_shell", False)
+    again = GuiState(p)
+    assert again.is_pinned("a") and again.chat_info("a") == {"mode": "kali", "model": "sentinel-ft-heretic"}
+    assert again.tools_off == {"host_shell"}
+    again.set_tool("host_shell", True)
+    again.forget(["a"])
+    assert GuiState(p).tools_off == set() and not GuiState(p).is_pinned("a") and GuiState(p).chat_info("a") == {}
+
+
+def test_gui_state_in_memory_and_broken_file(tmp_path):
+    from gui.state import GuiState
+    mem = GuiState(None)
+    mem.toggle_pin("x")
+    assert mem.is_pinned("x")
+    bad = tmp_path / "gui_state.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert GuiState(bad).data == {"pinned": [], "chats": {}, "tools_off": []}
+
+
+def test_gui_state_for_in_memory_history_writes_nothing():
+    import sqlite3
+    from gui.state import GuiState
+
+    class H:
+        _db = sqlite3.connect(":memory:")
+    assert GuiState.for_history(H()).path is None
+
+
+def test_date_group():
+    from datetime import date, datetime, timedelta
+    from gui.state import date_group
+    today = date(2026, 12, 1)
+    ts = lambda d: datetime.combine(today - timedelta(days=d), datetime.min.time()).timestamp() + 3600
+    assert [date_group(ts(d), today) for d in (0, 1, 3, 7, 8, 40)] == \
+        ["Today", "Yesterday", "Previous 7 days", "Previous 7 days", "Older", "Older"]
+    assert date_group(None, today) == "Older"

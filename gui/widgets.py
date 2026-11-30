@@ -5,10 +5,10 @@ import math
 import time
 import zlib
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLayout, QPlainTextEdit, QPushButton, QSizePolicy,
-                               QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from gui.logo import STATES, logo_svg, robot_pose
 
@@ -31,6 +31,16 @@ _PATHS = {
     "warn": '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
     "down": '<path d="M6 9l6 6 6-6"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
+    "pin": '<path d="M9 4h6l-1 6 4 3v2H6v-2l4-3z"/><path d="M12 15v5"/>',
+    "more": '<circle cx="5" cy="12" r="1.4" fill="{c}"/><circle cx="12" cy="12" r="1.4" fill="{c}"/>'
+            '<circle cx="19" cy="12" r="1.4" fill="{c}"/>',
+    "pencil": '<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    "left": '<path d="M15 6l-6 6 6 6"/>',
+    "right": '<path d="M9 6l6 6-6 6"/>',
+    "search": '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+    "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "puzzle": '<path d="M10 4a2 2 0 1 1 4 0v2h3a1 1 0 0 1 1 1v3h-2a2 2 0 1 0 0 4h2v3a1 1 0 0 1-1 1h-3v-2a2 2 0 1 0-4 '
+              '0v2H7a1 1 0 0 1-1-1v-3h2a2 2 0 1 0 0-4H6V7a1 1 0 0 1 1-1h3z"/>',
 }
 
 
@@ -638,3 +648,352 @@ class KaliPanel(QFrame):
         lines = [f"- [{f.get('sev', 'Info')}] {f['text']} (from {f['src']})" for f in self.findings]
         return ("Write a short pentest report for this engagement from these findings. Group them by host, "
                 "rate severity, and give one fix per finding:\n" + "\n".join(lines))
+
+
+# ------------------------------------------------------------------ chat list row
+class SessionRow(QWidget):
+    """One chat in the list: a dot in the colour of the model it used (spinner while a reply runs), the title,
+    and pin / more buttons that show on hover. An optional group label (Pinned, Today, ...) sits above it.
+    Clicks outside the buttons fall through to the list, so selection, Ctrl/Shift+click and opening still work."""
+
+    pin_clicked = Signal()
+    more_clicked = Signal(QWidget)
+    HEIGHT, HEADER = 40, 30
+
+    def __init__(self, title: str, header: str = "", color: str | None = None, pinned: bool = False,
+                 running: bool = False, tip: str = "") -> None:
+        super().__init__()
+        self.setObjectName("sessRow")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        if header:
+            h = QLabel(header.upper())
+            h.setObjectName("sessGroup")
+            h.setContentsMargins(10, 10, 0, 4)
+            lay.addWidget(h)
+        self.pill = QFrame()
+        self.pill.setObjectName("sessPill")
+        self.pill.setFixedHeight(self.HEIGHT - 4)
+        hl = QHBoxLayout(self.pill)
+        hl.setContentsMargins(10, 0, 4, 0)
+        hl.setSpacing(10)
+        if running:
+            lead = Spinner(color or "#a0a0a8", 12)
+        else:
+            lead = QLabel()
+            lead.setFixedSize(8, 8)
+            lead.setStyleSheet(f"background: {color or '#4a4a52'}; border-radius: 4px;")
+        lead.setToolTip(tip)
+        hl.addWidget(lead, 0, Qt.AlignVCenter)
+        self._title = title
+        self.title = QLabel(title)
+        self.title.setObjectName("sessTitle")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hl.addWidget(self.title, 1)
+        self.pin_btn = QToolButton()
+        self.pin_btn.setObjectName("rowBtn")
+        self.pin_btn.setProperty("on", pinned)
+        self.pin_btn.setToolTip("Unpin" if pinned else "Pin to top")
+        self.pin_btn.setIcon(icon("pin", "#f2f2f2" if pinned else "#a0a0a8", size=16))
+        self.pin_btn.clicked.connect(self.pin_clicked.emit)
+        hl.addWidget(self.pin_btn)
+        self.more_btn = QToolButton()
+        self.more_btn.setObjectName("rowBtn")
+        self.more_btn.setToolTip("More actions")
+        self.more_btn.setIcon(icon("more", "#a0a0a8", size=16))
+        self.more_btn.clicked.connect(lambda: self.more_clicked.emit(self.more_btn))
+        hl.addWidget(self.more_btn)
+        lay.addWidget(self.pill)
+        self.pinned, self._hover, self._sel = pinned, False, False
+        self._show_actions()
+
+    def row_height(self) -> int:
+        return self.HEIGHT + (self.HEADER if self.layout().count() > 1 else 0)
+
+    def _show_actions(self) -> None:
+        self.pin_btn.setVisible(self._hover or self.pinned)
+        self.more_btn.setVisible(self._hover)
+
+    def _restyle(self) -> None:
+        self.pill.setProperty("hover", self._hover)
+        self.pill.setProperty("sel", self._sel)
+        self.pill.style().unpolish(self.pill)
+        self.pill.style().polish(self.pill)
+
+    def set_selected(self, on: bool) -> None:
+        self._sel = on
+        self._restyle()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self._hover = True
+        self._show_actions()
+        self._restyle()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self._hover = False
+        self._show_actions()
+        self._restyle()
+        super().leaveEvent(ev)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        fm = self.title.fontMetrics()
+        self.title.setText(fm.elidedText(self._title, Qt.ElideRight, max(20, self.title.width())))
+
+
+# ------------------------------------------------------------------ tools menu
+class ToggleSwitch(QAbstractButton):
+    """An on/off switch (checkable; Space toggles it when focused)."""
+
+    def __init__(self, accent: str = "#3b82f6") -> None:
+        super().__init__()
+        self.setCheckable(True)
+        self.setFixedSize(40, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.accent = accent
+        self._x = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._moved)
+        self.toggled.connect(self._go)
+
+    def _moved(self, v) -> None:
+        self._x = float(v)
+        self.update()
+
+    def _go(self, on: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._x)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def setChecked(self, on: bool) -> None:  # noqa: N802  (no animation when set from code)
+        super().setChecked(on)
+        self._anim.stop()
+        self._x = 1.0 if on else 0.0
+        self.update()
+
+    def sizeHint(self):  # noqa: N802
+        return QSize(40, 24)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.35)
+        off, on = QColor("#3a3a42"), QColor(self.accent)
+        t = self._x
+        track = QColor(int(off.red() + (on.red() - off.red()) * t), int(off.green() + (on.green() - off.green()) * t),
+                       int(off.blue() + (on.blue() - off.blue()) * t))
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(QRectF(1, 2, 38, 20), 10, 10)
+        p.setBrush(QColor("#f2f2f2"))
+        p.drawEllipse(QPointF(12 + 16 * t, 12), 7.5, 7.5)
+        if self.hasFocus():
+            ring = QColor(self.accent)
+            ring.setAlpha(110)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ring, 2))
+            p.drawRoundedRect(QRectF(0.5, 1, 39, 22), 11, 11)
+        p.end()
+
+
+class ToolsPopup(QFrame):
+    """The Tools & plug-ins menu under the top-bar Tools button.
+
+    Entries are dicts: name, desc, risk, where, group, kind (builtin | plugin | sample), on (bool),
+    locked (reason str or ""), path (samples: file to copy). Signals carry the user's changes back."""
+
+    toggled = Signal(str, bool)
+    add_sample = Signal(str)
+    reload_requested = Signal()
+    activity_requested = Signal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, Qt.Popup)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setObjectName("toolsPopup")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName("toolsCard")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QHBoxLayout()
+        head.setContentsMargins(16, 14, 10, 4)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        t = QLabel("Tools & plug-ins")
+        t.setObjectName("toolsTitle")
+        col.addWidget(t)
+        self.summary = QLabel()
+        self.summary.setObjectName("panelMuted")
+        self.summary.setWordWrap(True)
+        col.addWidget(self.summary)
+        head.addLayout(col, 1)
+        close = QToolButton()
+        close.setObjectName("rowBtn")
+        close.setIcon(icon("close", "#a0a0a8", size=16))
+        close.setToolTip("Close")
+        close.clicked.connect(self.hide)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+        tabs = QHBoxLayout()
+        tabs.setContentsMargins(12, 6, 12, 2)
+        tabs.setSpacing(4)
+        self.tab_btns = {}
+        for key in ("builtin", "plugins"):
+            b = QPushButton()
+            b.setObjectName("ttab")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _c=False, k=key: self._set_tab(k))
+            tabs.addWidget(b)
+            self.tab_btns[key] = b
+        tabs.addStretch(1)
+        lay.addLayout(tabs)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter tools")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(lambda _t: self._fill())
+        fl = QHBoxLayout()
+        fl.setContentsMargins(12, 6, 12, 4)
+        fl.addWidget(self.filter)
+        lay.addLayout(fl)
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("toolsScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body = QWidget()
+        self.body.setObjectName("toolsBody")
+        self.blay = QVBoxLayout(self.body)
+        self.blay.setContentsMargins(8, 0, 8, 8)
+        self.blay.setSpacing(2)
+        self.scroll.setWidget(self.body)
+        lay.addWidget(self.scroll, 1)
+        foot = QFrame()
+        foot.setObjectName("toolsFoot")
+        ftl = QHBoxLayout(foot)
+        ftl.setContentsMargins(16, 10, 12, 12)
+        self.foot_text = QLabel()
+        self.foot_text.setObjectName("panelMuted")
+        self.foot_text.setWordWrap(True)
+        ftl.addWidget(self.foot_text, 1)
+        self.foot_btn = QPushButton()
+        self.foot_btn.setObjectName("tbtn")
+        self.foot_btn.clicked.connect(self._foot)
+        ftl.addWidget(self.foot_btn)
+        lay.addWidget(foot)
+        self.setFixedWidth(410)
+        self.entries: list[dict] = []
+        self.accent = "#3b82f6"
+        self.note = ""
+        self._tab = "builtin"
+        self._set_tab("builtin")
+
+    def set_entries(self, entries: list[dict], summary: str, accent: str, note: str = "") -> None:
+        self.entries, self.accent, self.note = entries, accent, note
+        self.summary.setText(summary)
+        nb = sum(1 for e in entries if e["kind"] == "builtin")
+        npl = sum(1 for e in entries if e["kind"] == "plugin")
+        self.tab_btns["builtin"].setText(f"Built-in · {nb}")
+        self.tab_btns["plugins"].setText(f"Plug-ins · {npl}")
+        self._fill()
+
+    def _set_tab(self, key: str) -> None:
+        self._tab = key
+        for k, b in self.tab_btns.items():
+            b.setChecked(k == key)
+        self.foot_text.setText("Switched-off tools are hidden from the model." if key == "builtin"
+                               else "Drop a .yaml or .py file into plugins/ to add a tool.")
+        self.foot_btn.setText("Activity log" if key == "builtin" else "Reload plug-ins")
+        self._fill()
+
+    def _foot(self) -> None:
+        (self.activity_requested if self._tab == "builtin" else self.reload_requested).emit()
+
+    def _fill(self) -> None:
+        while self.blay.count():
+            it = self.blay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        q = self.filter.text().strip().lower()
+        kinds = ("builtin",) if self._tab == "builtin" else ("plugin", "sample")
+        shown = [e for e in self.entries if e["kind"] in kinds and (not q or q in (e["name"] + " " + e["desc"]).lower())]
+        if self._tab == "plugins" and self.note:
+            n = QLabel(self.note)
+            n.setObjectName("toolNote")
+            n.setWordWrap(True)
+            self.blay.addWidget(n)
+        group = None
+        for e in shown:
+            if e["group"] != group:
+                group = e["group"]
+                g = QLabel(group.upper())
+                g.setObjectName("sessGroup")
+                g.setContentsMargins(8, 12, 0, 4)
+                self.blay.addWidget(g)
+            self.blay.addWidget(self._row(e))
+        if not shown:
+            empty = QLabel("No tools match." if q else "Nothing here yet.")
+            empty.setObjectName("panelMuted")
+            empty.setAlignment(Qt.AlignHCenter)
+            empty.setContentsMargins(0, 24, 0, 24)
+            self.blay.addWidget(empty)
+        self.blay.addStretch(1)
+        h = min(560, 210 + 74 * max(1, len(shown)))
+        self.setFixedHeight(h)
+
+    def _row(self, e: dict) -> QWidget:
+        from html import escape
+        row = QFrame()
+        row.setObjectName("toolRow")
+        row.setAttribute(Qt.WA_Hover)
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(8, 8, 8, 8)
+        hl.setSpacing(12)
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        name = QLabel(e["name"])
+        name.setObjectName("toolName")
+        info.addWidget(name)
+        desc = QLabel(e["desc"])
+        desc.setObjectName("panelMuted")
+        desc.setToolTip(e["desc"])
+        desc.setWordWrap(True)
+        info.addWidget(desc)
+        risk_col = {"Network": WARN, "Destructive": "#ff6b78", "Write": WARN}.get(e["risk"], "#a0a0a8")
+        tags = [f"<span style='color:{risk_col}'>{escape(e['risk'])}</span>", escape(e["where"])]
+        if e.get("locked"):
+            tags.append(escape(e["locked"]))
+        if e["kind"] == "sample":
+            tags.append("Sample")
+        t = QLabel("  ·  ".join(tags))
+        t.setObjectName("toolTags")
+        t.setTextFormat(Qt.RichText)
+        info.addWidget(t)
+        hl.addLayout(info, 1)
+        if e["kind"] == "sample":
+            b = QPushButton("Add")
+            b.setObjectName("tbtn")
+            b.setToolTip(f"Copy {e.get('path', '')} into plugins/ and load it")
+            b.clicked.connect(lambda _c=False, path=e.get("path", ""): self.add_sample.emit(path))
+            hl.addWidget(b, 0, Qt.AlignVCenter)
+        else:
+            sw = ToggleSwitch(self.accent)
+            sw.setChecked(bool(e["on"]))
+            sw.setEnabled(not e.get("locked"))
+            sw.setAccessibleName(f"Use {e['name']}")
+            sw.setToolTip(e.get("locked") or ("On: the model can use it" if e["on"] else "Off: hidden from the model"))
+            sw.toggled.connect(lambda on, n=e["name"]: self.toggled.emit(n, on))
+            hl.addWidget(sw, 0, Qt.AlignVCenter)
+            if not e["on"]:
+                name.setProperty("off", True)
+        return row
+

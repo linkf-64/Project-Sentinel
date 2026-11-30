@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence,
                            QPalette, QShortcut)
 from PySide6.QtWidgets import (
@@ -26,7 +26,8 @@ from PySide6.QtWidgets import (
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
-from gui.widgets import KaliPanel, RobotWidget, ToolCard, dot_icon, icon
+from gui.widgets import KaliPanel, RobotWidget, SessionRow, ToolCard, ToolsPopup, dot_icon, icon
+from gui.state import GuiState, date_group
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -240,6 +241,43 @@ QFrame#kaliPanel {{ background: {SURFACE}; border-left: 1px solid {BORDER}; }}
 QFrame#kaliPanel QLabel {{ background: transparent; }}
 QLabel#panelHead {{ font-weight: 700; font-size: 9.5pt; letter-spacing: 1px; }}
 QLabel#panelMuted {{ color: {MUTED}; font-size: 9pt; }}
+QLabel#sideTitle {{ font-size: 12pt; font-weight: 600; background: transparent; }}
+QPushButton#sideIcon {{ background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 0; }}
+QPushButton#sideIcon:hover {{ background: {SURFACE2}; border-color: {BORDER}; }}
+QPushButton#filt {{ background: transparent; border: 1px solid transparent; border-radius: 13px; padding: 4px 12px;
+  color: {MUTED}; font-size: 9pt; }}
+QPushButton#filt:hover {{ color: {TEXT}; }}
+QPushButton#filt:checked {{ background: {BG}; border-color: {BORDER2}; color: {TEXT}; }}
+QListWidget#sessions::item, QListWidget#sessions::item:hover, QListWidget#sessions::item:selected {{
+  background: transparent; border: none; margin: 0; padding: 0; }}
+QLabel#sessGroup {{ color: {MUTED}; font-size: 8pt; font-weight: 700; letter-spacing: 1px; background: transparent; }}
+QFrame#sessPill {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
+QFrame#sessPill[hover="true"] {{ background: {SURFACE2}; }}
+QFrame#sessPill[sel="true"] {{ background: {BG}; border-color: {BORDER2}; }}
+QFrame#sessPill QLabel {{ background: transparent; }}
+QToolButton#rowBtn {{ background: transparent; border: none; border-radius: 7px; padding: 5px; }}
+QToolButton#rowBtn:hover {{ background: {SURFACE}; }}
+QWidget#rail {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
+QFrame#railSep {{ background: {BORDER}; min-height: 1px; max-height: 1px; }}
+QToolButton#railDot {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
+QToolButton#railDot:hover {{ background: {SURFACE2}; }}
+QToolButton#railDot:checked {{ background: {BG}; border-color: {BORDER2}; }}
+QToolButton#toolsBtn {{ background: transparent; border: 1px solid {BORDER}; border-radius: 11px;
+  padding: 6px 12px 6px 8px; color: {TEXT}; }}
+QToolButton#toolsBtn:hover {{ background: {SURFACE}; border-color: {BORDER2}; }}
+QFrame#toolsCard {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 16px; }}
+QScrollArea#toolsScroll, QWidget#toolsBody {{ background: {SURFACE}; border: none; }}
+QLabel#toolsTitle {{ font-size: 11.5pt; font-weight: 600; background: transparent; }}
+QPushButton#ttab {{ background: transparent; border: none; border-radius: 8px; padding: 6px 12px; color: {MUTED}; }}
+QPushButton#ttab:checked {{ background: {SURFACE2}; color: {TEXT}; }}
+QFrame#toolRow {{ background: transparent; border-radius: 10px; }}
+QFrame#toolRow:hover {{ background: {SURFACE2}; }}
+QFrame#toolRow QLabel {{ background: transparent; }}
+QFrame#toolRow QLabel#toolName[off="true"] {{ color: {MUTED}; }}
+QLabel#toolTags {{ color: {MUTED}; font-size: 8.5pt; }}
+QLabel#toolNote {{ color: {DANGER}; font-size: 9pt; background: transparent; padding: 8px; }}
+QFrame#toolsFoot {{ border-top: 1px solid {BORDER}; background: transparent; }}
+QFrame#toolsCard QLineEdit {{ background: {BG}; }}
 QFrame#kaliPanel QLabel#runRow, QFrame#kaliPanel QLabel#findRow {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 10px; padding: 7px 10px; }}
 """
 
@@ -527,10 +565,14 @@ class Shell(QWidget):
         self.lay.setSpacing(0)
         self.sidebar: QWidget | None = None
         self.edge: QWidget | None = None
+        self.rail: QWidget | None = None
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
         h = self.height()
+        if self.rail is not None:
+            self.rail.setGeometry(0, 0, self.rail.width(), h)
+            self.rail.raise_()
         if self.edge is not None:
             self.edge.setGeometry(0, 0, self.edge.width(), h)
             self.edge.raise_()
@@ -826,6 +868,8 @@ class MainWindow(QMainWindow):
         self._error_until = 0.0       # the robot shows its error face until this time after a failed turn
         self._tool_name = ""
         self._runs: list[dict] = []   # running tool cards: card, name, args, panel row, targets
+        self.gui_state = GuiState.for_history(engine.history)  # pins, mode/model per chat, tools switched off
+        self._chat_filter = "all"
         self._build_ui()
         try:
             self.kali_panel.set_scope(load_scope(self.engine.scope_text()))
@@ -973,6 +1017,15 @@ class MainWindow(QMainWindow):
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(4)
+        self.tools_btn = QToolButton()
+        self.tools_btn.setObjectName("toolsBtn")
+        self.tools_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.tools_btn.setIconSize(QSize(18, 18))
+        self.tools_btn.setText("Tools")
+        self.tools_btn.setToolTip("Tools and plug-ins: see what Sentinel can use, and switch tools on or off")
+        rl.addWidget(self.tools_btn)
+        rl.addSpacing(4)
+        self.tools_popup = ToolsPopup(self)
         self.panel_action = QAction("Scope and findings panel", self)
         self.panel_action.setCheckable(True)
         self.panel_action.setChecked(True)
@@ -1142,30 +1195,50 @@ class MainWindow(QMainWindow):
         side = QWidget(shell)
         side.setObjectName("sidebar")
         side.setAttribute(Qt.WA_StyledBackground, True)
-        side.setFixedWidth(260)
+        side.setFixedWidth(272)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(14, 16, 14, 12)
-        sl.setSpacing(10)
-        self.new_btn = QPushButton("New chat")
-        self.new_btn.setToolTip("Start a new chat (Ctrl+N)")
-        self.new_btn.setObjectName("primary")
-        self.del_btn = QPushButton()
+        sl.setContentsMargins(10, 12, 10, 10)
+        sl.setSpacing(8)
+        head = QHBoxLayout()
+        head.setContentsMargins(6, 0, 0, 0)
+        head.setSpacing(2)
+        title = QLabel("Chats")
+        title.setObjectName("sideTitle")
+        head.addWidget(title, 1)
+        self.new_btn = QPushButton()
+        self.new_btn.setObjectName("sideIcon")
+        self.new_btn.setFixedSize(36, 36)
+        self.new_btn.setIconSize(QSize(18, 18))
+        self.new_btn.setToolTip("New chat (Ctrl+N)")
+        head.addWidget(self.new_btn)
+        self.collapse_btn = QToolButton()
+        self.collapse_btn.setObjectName("iconBtn")
+        self.collapse_btn.setIconSize(QSize(18, 18))
+        self.collapse_btn.setToolTip("Collapse the chat list to a narrow strip")
+        head.addWidget(self.collapse_btn)
+        sl.addLayout(head)
+        self.del_btn = QPushButton(side)  # kept for the Delete key path; deleting is in each chat's menu now
         self.del_btn.setObjectName("trash")
-        self.del_btn.setIcon(QIcon(str(ROOT / "gui" / "assets" / "trash.svg")))
-        self.del_btn.setIconSize(QSize(18, 18))
-        self.del_btn.setFixedWidth(44)
-        self.del_btn.setToolTip("Delete the selected chats (Delete key). Ctrl+click or Shift+click selects "
-                                "several. Right-click a chat to rename it.")
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(self.new_btn, 1)
-        top.addWidget(self.del_btn)
-        sl.addLayout(top)
+        self.del_btn.hide()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search previous sessions...")
+        self.search.setPlaceholderText("Search chats   (Ctrl+K)")
         self.search.setClearButtonEnabled(True)
         sl.addWidget(self.search)
+        frow = QHBoxLayout()
+        frow.setSpacing(4)
+        self.filter_btns: dict[str, QPushButton] = {}
+        for key, text in (("all", "All"), ("kali", "Kali"), ("regular", "Regular")):
+            b = QPushButton(text)
+            b.setObjectName("filt")
+            b.setCheckable(True)
+            b.setChecked(key == "all")
+            b.setToolTip("Show every chat" if key == "all" else f"Only chats used in {MODE_LABELS[key]}")
+            frow.addWidget(b)
+            self.filter_btns[key] = b
+        frow.addStretch(1)
+        sl.addLayout(frow)
         self.sessions = QListWidget()
+        self.sessions.setObjectName("sessions")
         self.sessions.setWordWrap(True)
         self.sessions.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sessions.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift+click: several chats
@@ -1179,6 +1252,30 @@ class MainWindow(QMainWindow):
         side.hide()
         self.side = side
         shell.sidebar = side
+        rail = QWidget(shell)  # the chat list collapsed to a strip: expand, new chat, search, recent chats
+        rail.setObjectName("rail")
+        rail.setAttribute(Qt.WA_StyledBackground, True)
+        rail.setFixedWidth(64)
+        rv = QVBoxLayout(rail)
+        rv.setContentsMargins(10, 10, 10, 10)
+        rv.setSpacing(6)
+        self.rail_expand, self.rail_new, self.rail_search = QToolButton(), QToolButton(), QToolButton()
+        for b, tip in ((self.rail_expand, "Expand the chat list"), (self.rail_new, "New chat (Ctrl+N)"),
+                       (self.rail_search, "Search chats (Ctrl+K)")):
+            b.setObjectName("iconBtn")
+            b.setIconSize(QSize(20, 20))
+            b.setToolTip(tip)
+            rv.addWidget(b, 0, Qt.AlignHCenter)
+        sep = QFrame()
+        sep.setObjectName("railSep")
+        rv.addWidget(sep)
+        self.rail_dots = QVBoxLayout()
+        self.rail_dots.setSpacing(4)
+        rv.addLayout(self.rail_dots)
+        rv.addStretch(1)
+        rail.hide()
+        self.rail = rail
+        shell.rail = rail
         self._welcome: bool | None = None
         self._side_leave = 0
         self._side_pinned = False
@@ -1252,7 +1349,19 @@ class MainWindow(QMainWindow):
         self.notes_action.triggered.connect(lambda: self._show(self.notes_dlg))
         self.activity_action.triggered.connect(lambda: self._show(self.activity_dlg))
         self.scope_action.triggered.connect(lambda: self._show(self.scope_dlg))
-        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.show_sidebar(True), self.search.setFocus()))
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.focus_chat_search)
+        self.collapse_btn.clicked.connect(self.collapse_side)
+        self.rail_expand.clicked.connect(self.expand_side)
+        self.rail_new.clicked.connect(self.new_session)
+        self.rail_search.clicked.connect(self.focus_chat_search)
+        for key, b in self.filter_btns.items():
+            b.clicked.connect(lambda _c=False, k=key: self.set_chat_filter(k))
+        self.sessions.itemSelectionChanged.connect(self._sync_rows)
+        self.tools_btn.clicked.connect(self.open_tools)
+        self.tools_popup.toggled.connect(self.on_tool_switch)
+        self.tools_popup.add_sample.connect(self.add_sample_plugin)
+        self.tools_popup.reload_requested.connect(self.reload_plugins)
+        self.tools_popup.activity_requested.connect(lambda: (self.tools_popup.hide(), self._show(self.activity_dlg)))
         self.side_btn.toggled.connect(self.toggle_side_pin)
         self.panel_action.toggled.connect(lambda _on: self.update_status())
         self.kali_panel.report_requested.connect(self.build_report)
@@ -1312,8 +1421,35 @@ class MainWindow(QMainWindow):
     def toggle_side_pin(self, on: bool) -> None:
         """The chat-list button: keep the list open next to the chat (it still slides in on the left edge)."""
         self._side_pinned = on
+        self.rail.hide()
         self.shell.lay.setContentsMargins(self.side.width() if on else 0, 0, 0, 0)
         self.show_sidebar(on, force=True)
+
+    def collapse_side(self) -> None:
+        """Shrink the chat list to the narrow rail (dots for recent chats)."""
+        self._side_pinned = False
+        self.show_sidebar(False, force=True)
+        self.rail.setGeometry(0, 0, self.rail.width(), self.shell.height())
+        self.rail.show()
+        self.rail.raise_()
+        self.shell.lay.setContentsMargins(self.rail.width(), 0, 0, 0)
+        self.side_btn.blockSignals(True)
+        self.side_btn.setChecked(True)
+        self.side_btn.blockSignals(False)
+
+    def expand_side(self) -> None:
+        if self.side_btn.isChecked():
+            self.toggle_side_pin(True)
+        else:
+            self.side_btn.setChecked(True)
+
+    def focus_chat_search(self) -> None:
+        if self.rail.isVisible():
+            self.expand_side()
+        else:
+            self.show_sidebar(True)
+        self.search.setFocus()
+        self.search.selectAll()
 
     def show_sidebar(self, on: bool, force: bool = False) -> None:
         if not on and self._side_pinned and not force:
@@ -1338,7 +1474,7 @@ class MainWindow(QMainWindow):
         """Show the chat list when the mouse touches the left edge; hide it when the mouse leaves it."""
         p = self.shell.mapFromGlobal(QCursor.pos())
         if not self.side.isVisible():
-            if self.isActiveWindow() and self.shell.rect().contains(p) and p.x() <= 6:
+            if self.isActiveWindow() and self.shell.rect().contains(p) and p.x() <= 6 and not self.rail.isVisible():
                 self.show_sidebar(True)
             return
         if self._side_pinned:
@@ -1435,6 +1571,7 @@ class MainWindow(QMainWindow):
             b.setText(text)
         self.icon_btns["panel"].setVisible(kali)
         self.kali_panel.setVisible(kali and self.panel_action.isChecked())
+        self._update_tools_btn()
 
     def _sync_mode_btns(self, busy: bool = False) -> None:
         for key, b in self.mode_btns.items():
@@ -1478,42 +1615,331 @@ class MainWindow(QMainWindow):
         self.mic_btn.setIcon(icon("mic", accent if self.engine.voice_active else MUTED))
         self.send_btn.setIcon(icon("send", "#ffffff"))
         self.stop_btn.setIcon(icon("stop", TEXT))
-        self.new_btn.setIcon(icon("plus", ON_ACCENT, size=16))
+        self.new_btn.setIcon(icon("pencil", MUTED, size=18))
+        self.collapse_btn.setIcon(icon("left", MUTED, size=18))
+        self.rail_expand.setIcon(icon("right", MUTED))
+        self.rail_new.setIcon(icon("pencil", MUTED))
+        self.rail_search.setIcon(icon("search", MUTED))
+        self.tools_btn.setIcon(icon("puzzle", MUTED, size=18))
 
     # ---- sessions
     def refresh_sessions(self) -> None:
+        """Chats grouped Pinned / Today / Yesterday / Previous 7 days / Older, one row per chat."""
         q = self.search.text().strip()
         try:
             rows = self.engine.search_sessions(q)
         except Exception as e:  # noqa: BLE001
             self.show_error(f"Session search failed: {e}")
             return
-        self.sessions.clear()
         cur = self.engine.session_id
-        for r in rows:
-            from html import escape
+        st = self.gui_state
+        if self._chat_filter != "all":
+            rows = [r for r in rows if st.chat_info(r["id"]).get("mode") == self._chat_filter]
+        ordered = [(r, "Pinned") for r in rows if st.is_pinned(r["id"])] + \
+                  [(r, date_group(r.get("created_at"))) for r in rows if not st.is_pinned(r["id"])]
+        running = self.engine.busy
+        self.sessions.blockSignals(True)
+        self.sessions.clear()
+        prev = None
+        for r, grp in ordered:
+            sid = r["id"]
+            info = st.chat_info(sid)
+            color = theme_for(info["model"])["accent"] if info.get("model") else None
+            tip = r["title"]
+            if info:
+                tip += f"  ·  {self.engine.model_label(info['model'])}  ·  {MODE_LABELS.get(info.get('mode'), '')}"
             sub = r["date"] + (f"  -  {r['snippet']}" if r.get("snippet") else "")
             it = QListWidgetItem()
-            it.setData(Qt.UserRole, r["id"])
+            it.setData(Qt.UserRole, sid)
             it.setData(Qt.UserRole + 1, r["title"])
-            it.setSizeHint(QSize(0, 40))
-            it.setToolTip(sub)
+            it.setToolTip(f"{tip}\n{sub}")
+            row = SessionRow(r["title"], grp if grp != prev else "", color, st.is_pinned(sid), running and sid == cur, tip)
+            prev = grp
+            it.setSizeHint(QSize(0, row.row_height()))
             self.sessions.addItem(it)
-            row = QWidget()
-            row.setObjectName("sessRow")
-            row.setAttribute(Qt.WA_TransparentForMouseEvents)
-            hl = QHBoxLayout(row)
-            hl.setContentsMargins(10, 0, 10, 0)
-            hl.setSpacing(8)
-            t = QLabel()
-            t.setText(t.fontMetrics().elidedText(r["title"], Qt.ElideRight, 160))
-            hl.addWidget(t, 1)
-            d = QLabel(str(r.get("date") or "").split(" ")[0])
-            d.setObjectName("sessDate")
-            hl.addWidget(d)
             self.sessions.setItemWidget(it, row)
-            if r["id"] == cur:
+            row.pin_clicked.connect(lambda s_=sid: self.toggle_pin(s_))
+            row.more_clicked.connect(lambda btn, i=it: self.row_menu(i, btn))
+            if sid == cur:
                 self.sessions.setCurrentItem(it)
+        self.sessions.blockSignals(False)
+        self._sync_rows()
+        self._fill_rail(ordered)
+
+    def _sync_rows(self) -> None:
+        for i in range(self.sessions.count()):
+            it = self.sessions.item(i)
+            w = self.sessions.itemWidget(it)
+            if w is not None:
+                w.set_selected(it.isSelected())
+
+    def _fill_rail(self, ordered: list) -> None:
+        while self.rail_dots.count():
+            w = self.rail_dots.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        cur = self.engine.session_id
+        for r, _grp in ordered[:7]:
+            info = self.gui_state.chat_info(r["id"])
+            b = QToolButton()
+            b.setObjectName("railDot")
+            b.setCheckable(True)
+            b.setChecked(r["id"] == cur)
+            b.setFixedSize(44, 40)
+            b.setIcon(dot_icon(theme_for(info["model"])["accent"] if info.get("model") else "#4a4a52", 12))
+            b.setToolTip(r["title"])
+            b.clicked.connect(lambda _c=False, sid=r["id"]: self.open_sid(sid))
+            self.rail_dots.addWidget(b, 0, Qt.AlignHCenter)
+
+    def open_sid(self, sid: str) -> None:
+        for i in range(self.sessions.count()):
+            if self.sessions.item(i).data(Qt.UserRole) == sid:
+                self.open_item(self.sessions.item(i), force=True)
+                return
+
+    def set_chat_filter(self, key: str) -> None:
+        self._chat_filter = key
+        for k, b in self.filter_btns.items():
+            b.setChecked(k == key)
+        self.refresh_sessions()
+
+    def toggle_pin(self, sid: str) -> None:
+        self.gui_state.toggle_pin(sid)
+        self.refresh_sessions()
+
+    def row_menu(self, item: QListWidgetItem, btn: QWidget) -> None:
+        sid = item.data(Qt.UserRole)
+        m = QMenu(self)
+        m.addAction("Open", lambda: self.open_item(item, force=True))
+        m.addAction("Rename...", lambda: self.rename_item(item))
+        m.addAction("Unpin" if self.gui_state.is_pinned(sid) else "Pin to top", lambda: self.toggle_pin(sid))
+        m.addAction("Export as Markdown...", lambda: self.export_chat(item))
+        m.addSeparator()
+        m.addAction("Delete chat...", lambda: self.delete_items([item]))
+        m.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def export_chat(self, item: QListWidgetItem) -> None:
+        import re
+        from PySide6.QtWidgets import QFileDialog
+        sid, title = item.data(Qt.UserRole), item.data(Qt.UserRole + 1) or "chat"
+        try:
+            msgs = self.engine.load_messages(sid)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot export: {e}")
+            return
+        safe = re.sub(r"[^\w\- ]+", "", title).strip()[:60] or "chat"
+        path, _ = QFileDialog.getSaveFileName(self, "Export chat", str(ROOT / "reports" / f"{safe}.md"),
+                                              "Markdown (*.md)")
+        if not path:
+            return
+        lines = [f"# {title}", ""]
+        for msg in msgs:
+            if msg["role"] == "tool":
+                lines += [f"`tool: {msg['text']}`", ""]
+            else:
+                lines += [f"**{'You' if msg['role'] == 'user' else 'Sentinel'}:** {msg['text']}", ""]
+        try:
+            Path(path).write_text("\n".join(lines), encoding="utf-8")
+        except OSError as e:
+            self.show_error(f"Cannot export: {e}")
+            return
+        self.notify(f"Chat exported to {path}")
+
+    # ---- Tools & plug-ins menu
+    BUILTIN_TOOLS = {  # name: (group, short description, where it runs)
+        "nmap_scan": ("Recon", "Port and service scan of a target", "Kali"),
+        "whatweb": ("Recon", "Identify the tech behind a website", "Kali"),
+        "nikto": ("Web", "Web server checks for common issues", "Kali"),
+        "ffuf": ("Web", "Find hidden paths and files", "Kali"),
+        "searchsploit": ("Research", "Search Exploit-DB offline", "Kali"),
+        "web_search": ("Research", "Search the web (SearXNG)", "Internet"),
+        "fetch_page": ("Research", "Read a public web page", "Internet"),
+        "search_notes": ("Research", "Search your notes", "Your notes"),
+        "read_file": ("Files", "Read files in data, logs and reports", "This computer"),
+        "list_dir": ("Files", "List a folder", "This computer"),
+        "write_file": ("Files", "Save notes and reports", "This computer"),
+        "kali_shell": ("Shell", "Run a command in the Kali box", "Kali"),
+        "host_shell": ("Shell", "Run an allowlisted command on this computer", "This computer"),
+    }
+    DEFAULT_RISK = {"nmap_scan": "network_active", "whatweb": "network_active", "nikto": "network_active",
+                    "ffuf": "network_active", "kali_shell": "network_active", "host_shell": "write", "write_file": "write"}
+    RISK_LABELS = {"read": "Read", "write": "Write", "network_active": "Network", "destructive": "Destructive"}
+
+    def _all_tools(self):
+        """(agent, every tool the session loaded). The full set is remembered on the agent, so a tool that was
+        switched off can be switched on again."""
+        agent = getattr(self.engine.session, "agent", None)
+        if agent is None:
+            return None, {}
+        full = getattr(agent, "_gui_all_tools", None)
+        if full is None:
+            full = (dict(getattr(agent, "tools", None) or {}), list(getattr(agent, "schemas", None) or []))
+            try:
+                agent._gui_all_tools = full
+            except Exception:  # noqa: BLE001
+                return agent, full[0]
+        return agent, full[0]
+
+    def _apply_tool_switches(self) -> None:
+        """Hide switched-off tools from the model (tool list and tool schemas) before the next turn."""
+        agent, tools = self._all_tools()
+        if agent is not None and hasattr(agent, "_gui_all_tools"):
+            off = self.gui_state.tools_off
+            try:
+                agent.tools = {n: t for n, t in tools.items() if n not in off}
+                if hasattr(agent, "schemas"):
+                    agent.schemas = [sc for sc in agent._gui_all_tools[1]
+                                     if (sc.get("function") or sc).get("name") not in off]
+            except Exception:  # noqa: BLE001
+                pass
+        self._update_tools_btn()
+
+    def _update_tools_btn(self) -> None:
+        _agent, tools = self._all_tools()
+        on = len([n for n in tools if n not in self.gui_state.tools_off])
+        self.tools_btn.setText(f"Tools  {on}")
+
+    def _plugin_dir(self):
+        pc = (self.engine.cfg.get("tools") or {}).get("plugins") or {}
+        d = Path(str(pc.get("dir") or "plugins")).expanduser()
+        return (d if d.is_absolute() else ROOT / d), set(pc.get("disabled") or [])
+
+    @staticmethod
+    def _read_spec(path: Path) -> dict | None:
+        try:
+            import yaml
+            spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+            return spec if isinstance(spec, dict) and spec.get("name") else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _py_doc(path: Path) -> str:
+        try:
+            import ast
+            doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or ""
+            return doc.strip().splitlines()[0] if doc.strip() else "Python plug-in"
+        except Exception:  # noqa: BLE001
+            return "Python plug-in"
+
+    def _tool_catalogue(self) -> list[dict]:
+        _agent, tools = self._all_tools()
+        off = self.gui_state.tools_off
+        modes = (self.engine.cfg.get("agent") or {}).get("modes") or {}
+        cur = self.engine.mode
+
+        def allowed(name: str, mode: str) -> bool:
+            al = (modes.get(mode) or {}).get("tools", "all")
+            return al == "all" or name in (al or [])
+
+        out = []
+        for name, (grp, desc, where) in self.BUILTIN_TOOLS.items():
+            t = tools.get(name)
+            risk = getattr(t, "risk", None) if t is not None else None
+            locked = ""
+            if t is None:
+                others = [m for m in modes if m != cur and allowed(name, m)]
+                locked = (f"{MODE_LABELS.get(others[0], others[0])} only" if others and not allowed(name, cur)
+                          else "Not loaded at this effort level")
+            out.append({"name": name, "desc": desc, "where": where, "group": grp, "kind": "builtin",
+                        "risk": self.RISK_LABELS.get(risk or self.DEFAULT_RISK.get(name, "read"), "Read"),
+                        "on": t is not None and name not in off, "locked": locked})
+        for name, t in tools.items():
+            inner = getattr(t, "_inner", t)
+            if not getattr(inner, "plugin", False):
+                continue
+            spec = getattr(inner, "spec", None) or {}
+            fn = (getattr(inner, "schema", None) or {}).get("function") or {}
+            where = {"kali": "Kali", "host": "This computer"}.get(spec.get("run_on"), "Plug-in")
+            out.append({"name": name, "desc": fn.get("description") or spec.get("description", ""),
+                        "where": where + (" · YAML" if spec else " · Python"), "group": "Installed", "kind": "plugin",
+                        "risk": self.RISK_LABELS.get(getattr(inner, "risk", "read"), "Read"),
+                        "on": name not in off, "locked": ""})
+        pdir, disabled = self._plugin_dir()
+        have = {e["name"] for e in out}
+        if pdir.is_dir():
+            for f in sorted(list(pdir.glob("*.yaml")) + list(pdir.glob("*.yml"))):
+                spec = self._read_spec(f)
+                if not spec or spec["name"] in have:
+                    continue
+                why = ("Off in config.yaml" if spec["name"] in disabled else
+                       "Not for this mode" if spec.get("modes") and cur not in spec["modes"] else
+                       "Not loaded: see the terminal log")
+                out.append({"name": spec["name"], "desc": str(spec.get("description", "")),
+                            "where": ("Kali" if spec.get("run_on") == "kali" else "This computer") + " · YAML",
+                            "group": "Installed", "kind": "plugin", "on": False, "locked": why,
+                            "risk": self.RISK_LABELS.get(spec.get("risk", "read"), "Read")})
+            ex = pdir / "examples"
+            if ex.is_dir():
+                for f in sorted(ex.iterdir()):
+                    if f.suffix not in (".yaml", ".yml", ".py") or (pdir / f.name).exists():
+                        continue
+                    spec = self._read_spec(f) if f.suffix != ".py" else None
+                    out.append({"name": spec["name"] if spec else f.stem,
+                                "desc": str(spec.get("description", "")) if spec else self._py_doc(f),
+                                "where": (("Kali" if spec.get("run_on") == "kali" else "This computer") + " · YAML")
+                                if spec else "Python",
+                                "group": "Samples in plugins/examples", "kind": "sample", "on": False, "locked": "",
+                                "risk": self.RISK_LABELS.get((spec or {}).get("risk", "read"), "Read"),
+                                "path": str(f)})
+        return out
+
+    def _tools_summary(self, entries: list[dict]) -> str:
+        real = [e for e in entries if e["kind"] != "sample"]
+        on = sum(1 for e in real if e["on"])
+        tail = "" if self.engine.mode == "kali" else " Scan tools need Kali mode."
+        return f"{on} of {len(real)} on in {MODE_LABELS.get(self.engine.mode, self.engine.mode)}.{tail}"
+
+    def open_tools(self) -> None:
+        self._apply_tool_switches()
+        entries = self._tool_catalogue()
+        try:
+            from tools.plugins import plugin_errors
+            errs = plugin_errors()
+        except Exception:  # noqa: BLE001
+            errs = []
+        note = ("Skipped plug-ins: " + "; ".join(errs)) if errs else ""
+        self.tools_popup.set_entries(entries, self._tools_summary(entries),
+                                     (self._theme or {}).get("accent", ACCENT), note)
+        x = self.tools_btn.width() - self.tools_popup.width()
+        self.tools_popup.move(self.tools_btn.mapToGlobal(QPoint(x, self.tools_btn.height() + 6)))
+        self.tools_popup.show()
+        self.tools_popup.raise_()
+
+    def on_tool_switch(self, name: str, on: bool) -> None:
+        self.gui_state.set_tool(name, on)
+        if not self.engine.busy:  # a running turn keeps its tools; the change applies from the next message
+            self._apply_tool_switches()
+        else:
+            self._update_tools_btn()
+        self.tools_popup.summary.setText(self._tools_summary(self._tool_catalogue()))
+
+    def add_sample_plugin(self, path: str) -> None:
+        import shutil
+        src = Path(path)
+        pdir, _disabled = self._plugin_dir()
+        dst = pdir / src.name
+        if not dst.exists():
+            try:
+                shutil.copy2(src, dst)
+            except OSError as e:
+                self.show_error(f"Cannot add the plug-in: {e}")
+                return
+        self.reload_plugins()
+
+    def reload_plugins(self) -> None:
+        """Load plug-ins again (rebuilds the session; the chat and its history stay)."""
+        if self.engine.busy:
+            self.show_error("A reply is running. Press Stop first, then reload the plug-ins.")
+            return
+        try:
+            self.engine.set_model(self.engine.model)
+        except Exception as e:  # noqa: BLE001
+            self.show_error(f"Cannot reload plug-ins: {e}")
+            return
+        self._apply_tool_switches()
+        if self.tools_popup.isVisible():
+            self.open_tools()
 
     def new_session(self) -> None:
         if self.engine.busy:
@@ -1619,6 +2045,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             self.show_error(f"Cannot delete: {e}")
             return
+        self.gui_state.forget(sids)
         if was_open:
             self.chat.clear()
             self._assistant = None
@@ -1848,12 +2275,15 @@ class MainWindow(QMainWindow):
         self._assistant = self.chat.add_message("assistant", "")
         self._assistant.set_text("")
         self._turn_text = ""
+        self.gui_state.note_chat(self.engine.session_id, self.engine.mode, self.engine.model)
+        self._apply_tool_switches()
         try:
             self.engine.send(text, self.bridge.text.emit, self.bridge.done.emit)
         except Exception as e:  # noqa: BLE001
             self.show_error(str(e))
             return
         self.set_busy(True)
+        self.refresh_sessions()  # the chat appears in the list with a spinner
 
     def on_text(self, chunk: str) -> None:
         if self._assistant is None:
@@ -1921,6 +2351,7 @@ class MainWindow(QMainWindow):
         self._assistant = None
         self.set_busy(False)
         self.refresh_sessions()
+        QTimer.singleShot(300, self.refresh_sessions)  # the engine may mark itself idle a moment later
         self.update_status()
 
     def stop(self) -> None:
