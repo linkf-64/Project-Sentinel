@@ -13,7 +13,11 @@ fi
 ICON="$PROJECT/gui/assets/sentinel.svg"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
-MODEL="${SENTINEL_GUI_MODEL:-sentinel-ft-heretic}"
+# No --model by default: the app opens on its model picker. Set SENTINEL_GUI_MODEL=<name> to skip the picker.
+MODEL_ARG=""
+if [ -n "${SENTINEL_GUI_MODEL:-}" ]; then
+  MODEL_ARG=" --model $SENTINEL_GUI_MODEL"
+fi
 mkdir -p "$APPS"
 
 write_entry() {  # name file comment extra-args
@@ -24,7 +28,7 @@ Type=Application
 Version=1.0
 Name=$name
 Comment=$comment
-Exec=$UV run --project $PROJECT python -m gui.app --model $MODEL$extra
+Exec=$UV run --project $PROJECT python -m gui.app$MODEL_ARG$extra
 Path=$PROJECT
 Icon=$ICON
 Terminal=false
