@@ -81,7 +81,9 @@ for svc in docker ollama; do
   if systemctl is-active --quiet "$svc"; then ok "$svc is active"
   else
     todo "$svc is not active"
-    [[ $CHECK == 0 ]] && ask "Enable and start $svc?" && "${SUDO[@]}" systemctl enable --now "$svc"
+    if [[ $CHECK == 0 ]] && ask "Enable and start $svc?"; then
+      "${SUDO[@]}" systemctl enable --now "$svc" || warn "could not start $svc; continuing"
+    fi
   fi
 done
 
@@ -112,7 +114,10 @@ VDIR="$(cfg voice.tts.voice_dir)"
 if [[ -f "$VDIR/$VOICE.onnx" ]]; then ok "$VOICE"
 else
   todo "$VOICE (about 60 MB)"
-  [[ $CHECK == 0 ]] && uv run --quiet python -m piper.download_voices --download-dir "$VDIR" "$VOICE" && ok "downloaded $VOICE"
+  if [[ $CHECK == 0 ]]; then
+    uv run --quiet python -m piper.download_voices --download-dir "$VDIR" "$VOICE" && ok "downloaded $VOICE" \
+      || warn "download of $VOICE failed; continuing"
+  fi
 fi
 
 # Kokoro (default engine): model + voices from kokoro-onnx release model-files-v1.1, sha256-checked
@@ -146,7 +151,15 @@ if [[ $MODEL == 1 ]]; then
     ok "$MODEL_NAME"
   else
     todo "$MODEL_NAME (about 6-7 GB)"
-    [[ $CHECK == 0 ]] && ask "Download $MODEL_NAME with ollama pull?" && ollama pull "$MODEL_NAME"
+    if [[ $CHECK == 0 ]] && ask "Try ollama pull $MODEL_NAME?"; then
+      if ollama pull "$MODEL_NAME"; then ok "pulled $MODEL_NAME"
+      else
+        warn "ollama pull $MODEL_NAME failed. A local fine-tune such as sentinel-ft is not in the Ollama registry."
+        echo "       Build it with the finetune export step (finetune/export.py),"
+        echo "       or pull the base model: ollama pull hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"
+        echo "       and set llm.model to that name in config.yaml. Continuing with the other steps."
+      fi
+    fi
   fi
 else
   echo "  skipped (--no-model)"
@@ -158,14 +171,16 @@ if [[ $LAB == 1 ]]; then
   if docker_cmd image inspect sentinel-kali:latest >/dev/null 2>&1; then ok "sentinel-kali image"
   else
     todo "sentinel-kali image (about 5.7 GB, needs internet)"
-    [[ $CHECK == 0 ]] && ask "Build the Kali image now?" && docker_cmd compose -f docker/docker-compose.yml build kali
+    if [[ $CHECK == 0 ]] && ask "Build the Kali image now?"; then
+      docker_cmd compose -f docker/docker-compose.yml build kali || warn "Kali image build failed; continuing"
+    fi
   fi
   if [[ $CHECK == 0 ]]; then
     echo "  Lab targets: juice (Juice Shop), dvwa (DVWA + DB), msf2 (Metasploitable 2), all"
     if ask "Start Kali and all lab targets now?"; then
-      docker_cmd compose -f docker/docker-compose.yml --profile all up -d
+      docker_cmd compose -f docker/docker-compose.yml --profile all up -d || warn "lab start failed; continuing"
     else
-      docker_cmd compose -f docker/docker-compose.yml up -d kali
+      docker_cmd compose -f docker/docker-compose.yml up -d kali || warn "Kali start failed; continuing"
     fi
   fi
 else
@@ -183,19 +198,22 @@ fi
 if docker_cmd ps --format '{{.Names}}' 2>/dev/null | grep -qx sentinel-searxng; then ok "sentinel-searxng is running (127.0.0.1:8888)"
 else
   todo "sentinel-searxng container (image about 200 MB)"
-  [[ $CHECK == 0 ]] && ask "Start the local SearXNG search server now?" \
-    && docker_cmd compose -f $SX/docker-compose.yml up -d && ok "started sentinel-searxng"
+  if [[ $CHECK == 0 ]] && ask "Start the local SearXNG search server now?"; then
+    docker_cmd compose -f $SX/docker-compose.yml up -d && ok "started sentinel-searxng" \
+      || warn "SearXNG start failed; continuing"
+  fi
 fi
 
 # ---------------------------------------------------------------- notes index and tests
 bold "Notes index"
 if [[ $CHECK == 0 ]]; then
-  uv run --quiet python -m memory.cli reindex && ok "notes indexed (data/notes)"
+  uv run --quiet python -m memory.cli reindex && ok "notes indexed (data/notes)" \
+    || warn "notes reindex failed; continuing"
 fi
 
 bold "Tests"
 if [[ $CHECK == 0 ]]; then
-  uv run pytest -q --no-header 2>&1 | tail -1
+  uv run pytest -q --no-header 2>&1 | tail -1 || true
 fi
 
 bold "Done"

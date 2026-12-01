@@ -183,3 +183,12 @@ def test_ack_disabled_in_config():
     assert "On it." not in tts.synthed
     tts.speak_stream(iter(["D."]), ack=True)
     assert len(sink.chunks) == 1
+
+
+def test_voice_dir_read_before_piper_dir():
+    import inspect
+
+    from voice import tts
+
+    src = inspect.getsource(tts.PiperTTS.__init__)
+    assert src.index('"voice_dir"') < src.index('"piper_dir"')

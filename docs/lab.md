@@ -23,7 +23,7 @@ docker compose --profile juice up -d          # kali + Juice Shop
 docker compose --profile dvwa --profile msf2 up -d
 docker compose --profile all up -d            # everything
 docker compose --profile all down             # stop and remove containers (images are kept)
-docker compose stop sentinel-msf2             # stop one (service names: kali juice dvwa dvwa-db msf2)
+docker compose stop msf2             # stop one (service names: kali juice dvwa dvwa-db msf2)
 ```
 
 `down` needs the same `--profile` flags (or `--profile all`) to remove profile services. First build of Kali: `docker compose build kali` (needs internet, about 5.7 GB image).

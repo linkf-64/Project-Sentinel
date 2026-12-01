@@ -28,7 +28,7 @@ from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
 from gui.widgets import (ChevronButton, ElidedLabel, KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup,
-                         dot_icon, icon)
+                         dot_icon, icon, plain_tip)
 from gui.state import GuiState, date_group
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 
@@ -316,8 +316,8 @@ QSS = build_qss()
 # ------------------------------------------------------------------ thread -> UI bridge
 class Bridge(QObject):
     """Signals emitted from worker threads, delivered on the UI thread (queued connections)."""
-    text = Signal(str)
-    done = Signal(object)
+    text = Signal(int, str)    # (turn id, chunk)
+    done = Signal(int, object)  # (turn id, reply)
     state = Signal(str)
     tool = Signal(str, str, object)
     confirm = Signal(str, object)
@@ -911,7 +911,8 @@ class MainWindow(QMainWindow):
         self.bridge = Bridge()
         self._assistant: Bubble | None = None
         self._turn_text = ""
-        self._confirm_dialog: ConfirmDialog | None = None
+        self._confirm_dialogs: list[tuple[ConfirmDialog, object]] = []  # (dialog, reply), oldest first
+        self._turn_id = 0  # id of the running turn; events of an older turn are ignored
         self._ptt_used = False
         self._ptt_key = False
         self._kali = "unknown"  # unknown | starting | ready | failed
@@ -1368,8 +1369,8 @@ class MainWindow(QMainWindow):
 
     def _wire(self) -> None:
         b = self.bridge
-        b.text.connect(self.on_text)
-        b.done.connect(self.on_done)
+        b.text.connect(self._turn_text_signal)
+        b.done.connect(self._turn_done_signal)
         b.state.connect(self.on_state)
         b.tool.connect(self.on_tool)
         b.confirm.connect(self.on_confirm)
@@ -1382,6 +1383,7 @@ class MainWindow(QMainWindow):
         self.engine.on_warm = b.warm.emit
         self.engine.on_tool = b.tool.emit
         self.engine.confirmer.set_handler(lambda prompt, reply: b.confirm.emit(prompt, reply))
+        self.engine.confirmer.on_abort = lambda reply, reason: b.call.emit(lambda: self.on_confirm_abort(reply, reason))
 
         self.send_btn.clicked.connect(self.submit)
         self.input.submitted.connect(self.submit)
@@ -1720,7 +1722,7 @@ class MainWindow(QMainWindow):
             it = QListWidgetItem()
             it.setData(Qt.UserRole, sid)
             it.setData(Qt.UserRole + 1, r["title"])
-            it.setToolTip(f"{tip}\n{sub}")
+            it.setToolTip(plain_tip(f"{tip}\n{sub}"))
             row = SessionRow(r["title"], grp if grp != prev else "", color, st.is_pinned(sid), running and sid == cur, tip)
             prev = grp
             it.setSizeHint(QSize(0, row.row_height()))
@@ -1768,7 +1770,7 @@ class MainWindow(QMainWindow):
             b.setChecked(r["id"] == cur)
             b.setFixedSize(44, 40)
             b.setIcon(dot_icon(theme_for(info["model"])["accent"] if info.get("model") else "#4a4a52", 12))
-            b.setToolTip(r["title"])
+            b.setToolTip(plain_tip(r["title"]))
             b.clicked.connect(lambda _c=False, sid=r["id"]: self.open_sid(sid))
             self.rail_dots.addWidget(b, 0, Qt.AlignHCenter)
 
@@ -1868,6 +1870,7 @@ class MainWindow(QMainWindow):
     def _apply_tool_switches(self) -> None:
         """Hide switched-off tools from the model (tool list and tool schemas) before the next turn."""
         agent, tools = self._all_tools()
+        self.engine.set_tools_off(self.gui_state.tools_off)  # also applied when reload_tools rebuilds the tools
         if agent is not None and hasattr(agent, "_gui_all_tools"):
             off = self.gui_state.tools_off
             try:
@@ -2422,14 +2425,25 @@ class MainWindow(QMainWindow):
         self._turn_text = ""
         self.gui_state.note_chat(self.engine.session_id, self.engine.mode, self.engine.model)
         self._apply_tool_switches()
+        self._turn_id += 1
+        tid = self._turn_id
         try:
-            self.engine.send(text, self.bridge.text.emit, self.bridge.done.emit)
+            self.engine.send(text, lambda c: self.bridge.text.emit(tid, c),
+                             lambda r: self.bridge.done.emit(tid, r))
         except Exception as e:  # noqa: BLE001
             self.show_error(str(e))
             return
         self.set_busy(True)
         self.refresh_sessions()  # the chat appears in the list with a spinner
         QTimer.singleShot(500, self.refresh_sessions)  # once the first prompt is saved, the new chat gets its title
+
+    def _turn_text_signal(self, tid: int, chunk: str) -> None:
+        if tid == self._turn_id:
+            self.on_text(chunk)
+
+    def _turn_done_signal(self, tid: int, reply) -> None:
+        if tid == self._turn_id:
+            self.on_done(reply)
 
     def on_text(self, chunk: str) -> None:
         if self._assistant is None:
@@ -2502,8 +2516,8 @@ class MainWindow(QMainWindow):
 
     def stop(self) -> None:
         self.engine.stop()
-        if self._confirm_dialog is not None:
-            self._confirm_dialog.reject()
+        for dlg, _reply in list(self._confirm_dialogs):
+            dlg.reject()
 
     # ---- state / confirm
     def on_warm(self, state: str) -> None:
@@ -2519,14 +2533,28 @@ class MainWindow(QMainWindow):
 
     def on_confirm(self, prompt: str, reply) -> None:
         dlg = ConfirmDialog(prompt, self)
-        self._confirm_dialog = dlg
+        entry = (dlg, reply)
+        self._confirm_dialogs.append(entry)
         self.engine.set_confirming(True)
         try:
             dlg.exec()
         finally:
-            self._confirm_dialog = None
-            self.engine.set_confirming(False)
+            if entry in self._confirm_dialogs:
+                self._confirm_dialogs.remove(entry)
+            self.engine.set_confirming(bool(self._confirm_dialogs))
         reply(dlg.answer)
+
+    @property
+    def _confirm_dialog(self) -> "ConfirmDialog | None":
+        return self._confirm_dialogs[-1][0] if self._confirm_dialogs else None
+
+    def on_confirm_abort(self, reply, reason: str) -> None:
+        """The engine ended a confirmation (timeout or Stop): close its dialog and say so in the chat."""
+        for dlg, r in list(self._confirm_dialogs):
+            if r is reply:
+                dlg.reject()
+        what = "timed out" if reason == "timeout" else "was cancelled"
+        self.chat.add_error(f"The confirmation request {what}; the action was denied.")
 
     # ---- voice
     def toggle_voice(self, on: bool) -> None:

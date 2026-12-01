@@ -316,7 +316,8 @@ class Agent:
             if tool_rounds and rounds >= tool_rounds and not capped:
                 capped = True  # "quick answers" skill: stop the tool loop, make the model answer
                 self.messages.append({"role": "user", "content": TOOL_BUDGET_NOTE})
-            tools = None if (self.fallback or capped) else (self.schemas or None)
+            # json_fallback: the client sends no schemas to the server, but needs them to parse text calls
+            tools = None if capped else (self.schemas or None)
             try:
                 payload = self._payload()
                 stream = _cancellable(lambda: self.llm.chat(payload, tools, True), cancelled)

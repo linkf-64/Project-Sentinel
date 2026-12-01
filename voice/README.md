@@ -25,7 +25,7 @@ Use headphones or the TTS will trigger the VAD (no echo cancellation yet).
 
 ## Push-to-talk on KDE Wayland
 The app creates `$XDG_RUNTIME_DIR/sentinel.sock` (mode 0600). Bind a shortcut to
-`uv run --project /home/linkfindlay/projects/sentinel python -m voice.ptt toggle`:
+`uv run --project <path-to-sentinel> python -m voice.ptt toggle`:
 System Settings -> Keyboard -> Shortcuts -> Add New -> Command or Script ->
 command above -> assign e.g. Ctrl+Alt+Space. Add a second one with `kill` for the kill switch.
 Commands: `toggle | start | stop | kill | ping`. For hold-to-talk, bind `start` to press and

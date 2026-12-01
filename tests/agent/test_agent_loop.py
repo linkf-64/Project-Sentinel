@@ -168,7 +168,7 @@ def test_json_fallback_mode_prompt_and_roundtrip():
     llm = FakeLLM([[call("z")], [{"content": "fin"}]])
     a = Agent(llm, [EchoTool()], cfg("json_fallback"), system_prompt="SYS")
     a.run("go", lambda s: None)
-    assert llm.calls[0][1] is None
+    assert llm.calls[0][1] == [EchoTool.schema]  # for the text-call parser; the client sends none to the server
     assert "echo" in llm.calls[0][0][0]["content"] and "SYS" in llm.calls[0][0][0]["content"]
     assert llm.calls[1][0][-1]["role"] == "user"
 
@@ -684,3 +684,119 @@ def test_stop_works_before_the_first_delta():
     out = a.run("q", lambda s: None, cancel)
     release.set()
     assert out == "" and time.monotonic() - t0 < 2
+
+
+# ---------------------------------------------------------------- client fixes (L1-L6)
+def test_parallel_calls_all_index_zero_stay_separate():
+    chunks = [_chunk(tcs=[_tc(0, "c1", "get_a", "{}")]), _chunk(tcs=[_tc(0, "c2", "get_b", "{}")])]
+    _, calls = collect(llm_with(chunks)[0].chat([], TOOLS))
+    assert [(c["id"], c["name"], c["arguments"]) for c in calls] == [("c1", "get_a", {}), ("c2", "get_b", {})]
+
+
+def test_no_index_fragments_continue_last_call():
+    chunks = [_chunk(tcs=[_tc(None, "c1", "f", '{"a":')]), _chunk(tcs=[_tc(None, None, None, "1}")]),
+              _chunk(tcs=[_tc(None, "c2", "g", "{}")])]
+    _, calls = collect(llm_with(chunks)[0].chat([], TOOLS))
+    assert [(c["name"], c["arguments"]) for c in calls] == [("f", {"a": 1}), ("g", {})]
+
+
+def test_think_budget_does_not_drop_tool_call_in_overflow_chunk():
+    chunks = [_chunk("Hi. "), NS(choices=[NS(delta=NS(content=None, tool_calls=[_tc(0, "c1", "echo", '{"text": "q"}')],
+                                                      reasoning="x" * 50))])]
+    llm, _ = llm_with(chunks, "native")
+    llm._turn = {"max_think_chars": 10}
+    text, calls = collect(llm.chat([], TOOLS))
+    assert text == "Hi. " and calls[0]["name"] == "echo" and calls[0]["arguments"] == {"text": "q"}
+
+
+def test_response_closed_on_generator_close_and_on_error():
+    closed = []
+
+    class Resp:
+        def __init__(self, items):
+            self.items = items
+
+        def __iter__(self):
+            for i in self.items:
+                if isinstance(i, Exception):
+                    raise i
+                yield i
+
+        def close(self):
+            closed.append(1)
+
+    for items, close_early in (([_chunk("a"), _chunk("b")], True), ([_chunk("a"), RuntimeError("net")], False)):
+        llm, f = llm_with([])
+        f._create = lambda **kw: Resp(items)
+        f.chat = NS(completions=NS(create=f._create))
+        g = llm.chat([], None)
+        next(g)
+        if close_early:
+            g.close()
+        else:
+            with pytest.raises(RuntimeError):
+                list(g)
+    assert len(closed) == 2
+
+
+def test_parse_requires_known_tool_and_arguments():
+    known = {"nmap_scan", "echo"}
+    assert parse_text_tool_calls('{"name": "Alice", "age": 3}', known)[1] == []
+    assert parse_text_tool_calls('```json\n{"name": "x"}\n```', known)[1] == []
+    assert parse_text_tool_calls('{"tool":"echo","arguments":{"name":"bob"}', known)[1] == []
+    assert parse_text_tool_calls('{"name": "echo"}', known)[1] == []  # bare name form needs arguments
+    _, calls = parse_text_tool_calls('{"name": "echo", "arguments": {"text": "q"}}', known)
+    assert calls[0]["name"] == "echo"
+    assert parse_text_tool_calls('{"tool": "nope", "arguments": {}}', known)[1] == []
+    assert parse_text_tool_calls('<tool_call>{"name": "echo"}</tool_call>', known)[1][0]["name"] == "echo"
+
+
+def test_client_passes_known_tool_names_to_parser():
+    chunks = [_chunk('{"name": "Alice", "arguments": {"age": 3}}')]
+    text, calls = collect(llm_with(chunks)[0].chat([], TOOLS))
+    assert calls == [] and "Alice" in text
+
+
+def test_think_stripper_prefilled_think():
+    s = ThinkStripper(lead_window=100)
+    out = s.feed("reasoning here") + s.feed(" more</thi") + s.feed("nk>\nThe answer.") + s.flush()
+    assert out == "The answer."
+    s = ThinkStripper(lead_window=20)  # no </think> inside the window: text is released
+    out = s.feed("A normal reply that is long enough.") + s.feed(" More.") + s.flush()
+    assert out == "A normal reply that is long enough. More."
+    s = ThinkStripper(lead_window=100)
+    assert s.feed("Short.") == "" and s.flush() == "Short."
+    s = ThinkStripper(lead_window=100)  # explicit <think> first still works
+    assert s.feed("<think>x</think>Hi") + s.flush() == "Hi"
+
+
+def test_client_prefilled_think_window_enabled_by_config():
+    chunks = [_chunk("hmm let me think"), _chunk("</think>Answer.")]
+    text, _ = collect(llm_with(chunks, think_lead_window=300)[0].chat([], None))
+    assert text == "Answer."
+
+
+def test_json_fallback_end_to_end_with_real_client():
+    # The agent must give the client the schemas in json_fallback mode, or text calls are never parsed.
+    chunks = [[_c('{"tool": "echo", "arguments": {"text": "x"}}')], [_c("Done.")]]
+    script = list(chunks)
+
+    class Client:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    assert "tools" not in kw  # still nothing sent to the server
+                    return iter(script.pop(0))
+
+    llm = OpenAICompatLLM({"llm": {"base_url": "x", "model": "m", "tool_calling": "json_fallback"}, "agent": {}},
+                          client=Client())
+    tool = EchoTool()
+    a = Agent(llm, [tool], cfg("json_fallback"), system_prompt="SYS")
+    assert a.run("q", lambda s: None) == "Done."
+    assert tool.ran == [{"text": "x"}]
+
+
+def _c(text):
+    return NS(choices=[NS(delta=NS(content=text, tool_calls=None, reasoning=None, reasoning_content=None),
+                          finish_reason=None)])

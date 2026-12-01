@@ -224,8 +224,18 @@ class FlowLayout(QLayout):
         return y + line_h - rect.y()
 
 
+def plain_tip(text: str) -> str:
+    """A tooltip that shows `text` literally: Qt would render model/tool text as rich text otherwise."""
+    from html import escape
+    return "<qt>" + escape(str(text)).replace("\n", "<br>") + "</qt>"
+
+
+_plain_tip = plain_tip
+
+
 def chip(text: str) -> QLabel:
     lab = QLabel(text)
+    lab.setTextFormat(Qt.PlainText)
     lab.setObjectName("chip")
     return lab
 
@@ -269,11 +279,13 @@ class ToolCard(QFrame):
         self.status_icon.hide()
         hl.addWidget(self.status_icon)
         lab = QLabel(name)
+        lab.setTextFormat(Qt.PlainText)
         lab.setObjectName("toolName")
         hl.addWidget(lab)
         self.args = QLabel(args_text)
+        self.args.setTextFormat(Qt.PlainText)  # model-chosen text: never rich text
         self.args.setObjectName("toolArgs")
-        self.args.setToolTip(args_text)
+        self.args.setToolTip(_plain_tip(args_text))
         self.args.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._args_full = args_text
         hl.addWidget(self.args, 1)
@@ -580,6 +592,7 @@ class KaliPanel(QFrame):
         inside = scope.get("domains", [])
         cidrs = scope.get("cidrs", [])
         self.radar.set_targets(inside, scope.get("excluded", []), ", ".join(cidrs[:2]))
+        self.scope_info.setTextFormat(Qt.PlainText)
         self.scope_info.setText(scope.get("engagement", ""))
 
     def run_started(self, text: str) -> QLabel:
@@ -618,7 +631,7 @@ class KaliPanel(QFrame):
             self.empty.hide()
             sev = f.get("sev", "Info")
             col = WARN if sev == "Medium" else "#a0a0a8"
-            lab = QLabel(f"<span style='color:{col};font-size:8pt;font-weight:700'>{sev.upper()}</span><br>"
+            lab = QLabel(f"<span style='color:{col};font-size:8pt;font-weight:700'>{escape(sev.upper())}</span><br>"
                          f"{escape(f['text'])}<br><span style='color:#a0a0a8;font-size:8.5pt'>{escape(source)}</span>")
             lab.setObjectName("findRow")
             lab.setTextFormat(Qt.RichText)
@@ -658,6 +671,7 @@ class ElidedLabel(QLabel):
     def __init__(self, text: str = "") -> None:
         super().__init__(text)
         self._full = text
+        self.setTextFormat(Qt.PlainText)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setMinimumWidth(10)
 
@@ -716,7 +730,7 @@ class SessionRow(QWidget):
             hl.addWidget(spin, 0, Qt.AlignVCenter)
         self.title = ElidedLabel(clean_title(title))
         self.title.setObjectName("sessTitle")
-        self.title.setToolTip(tip)
+        self.title.setToolTip(plain_tip(tip) if tip else "")
         hl.addWidget(self.title, 1)
         self.pin_btn = QToolButton()
         self.pin_btn.setObjectName("rowBtn")
@@ -1049,11 +1063,13 @@ class ToolsPopup(QFrame):
         info = QVBoxLayout()
         info.setSpacing(2)
         name = QLabel(e["name"])
+        name.setTextFormat(Qt.PlainText)
         name.setObjectName("toolName")
         info.addWidget(name)
         desc = QLabel(e["desc"])
         desc.setObjectName("panelMuted")
-        desc.setToolTip(e["desc"])
+        desc.setTextFormat(Qt.PlainText)
+        desc.setToolTip(plain_tip(e["desc"]))
         desc.setWordWrap(True)
         info.addWidget(desc)
         risk_col = {"Network": WARN, "Destructive": "#ff6b78", "Write": WARN}.get(e["risk"], "#a0a0a8")

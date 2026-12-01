@@ -72,8 +72,6 @@ voice:
   output_device: null
   sample_rate: 16000
   activation: "push_to_talk"              # push_to_talk | both | always (VAD; use a headset)
-  push_to_talk_hotkey: "<ctrl>+<alt>+space"
-  kill_hotkey: "<ctrl>+<alt>+k"
   stop_phrases: ["sentinel stop", "stop sentinel"]
   wakeword:
     model: "hey_sentinel"                 # custom openWakeWord model path or builtin name
@@ -147,7 +145,7 @@ tools:
 memory:
   history_db: "data/history.sqlite3"
   notes_dir: "data/notes"
-  vector_store: "lancedb"
+  vector_store: "lancedb"                 # informational: memory/rag.py always uses LanceDB
   index_dir: "data/index"
   embedding_model: "BAAI/bge-small-en-v1.5"
   top_k: 5

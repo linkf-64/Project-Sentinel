@@ -135,3 +135,104 @@ def test_history_threads(tmp_path):
     [t.join() for t in ts]
     for s in sids:
         assert [m["content"] for m in h.load(s)] == [f"m{i}" for i in range(50)]
+
+
+# ---------------------------------------------------------------- fixes (fake embedder, no model download)
+import sqlite3  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+
+def _fake_embed(self, texts):
+    out = []
+    for t in texts:
+        v = np.zeros(8, dtype=np.float32)
+        for i, ch in enumerate(t.encode()):
+            v[i % 8] += ch
+        out.append(v / max(float(np.linalg.norm(v)), 1e-9))
+    return np.array(out, dtype=np.float32)
+
+
+@pytest.fixture
+def fidx(tmp_path, monkeypatch):
+    monkeypatch.setattr(NotesIndex, "_embed", _fake_embed)
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("# A\n\nalpha text\n")
+    return NotesIndex(cfg={"memory": {}}, notes_dir=notes, index_dir=tmp_path / "idx", model="m1")
+
+
+def test_full_reindex_keeps_old_index_if_embedding_fails(fidx, monkeypatch):
+    fidx.reindex()
+    assert fidx.count() == 1
+
+    def boom(self, texts):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(NotesIndex, "_embed", boom)
+    with pytest.raises(RuntimeError):
+        fidx.reindex(full=True)
+    assert fidx.count() == 1
+
+
+def test_empty_file_not_counted_as_added(fidx):
+    (fidx.notes_dir / "empty.md").write_text("\n\n")
+    s = fidx.reindex()
+    assert s["added"] == 1 and s["empty"] == 1
+    assert fidx.reindex()["added"] == 0
+
+
+def test_embedding_model_change_forces_full_reindex(fidx, monkeypatch):
+    fidx.reindex()
+    other = NotesIndex(cfg={"memory": {}}, notes_dir=fidx.notes_dir, index_dir=fidx.index_dir, model="m2")
+    s = other.reindex()
+    assert "m1 -> m2" in s["note"] and s["added"] == 1 and other.count() == 1
+    assert "note" not in other.reindex()
+
+
+def test_citation_prefix_from_notes_dir(fidx, tmp_path, monkeypatch):
+    import memory.rag as rag
+
+    root = tmp_path / "proj"
+    (root / "data" / "notes").mkdir(parents=True)
+    monkeypatch.setattr(rag, "ROOT", root)
+    ix = NotesIndex(cfg={"memory": {}}, notes_dir=root / "data" / "notes", index_dir=tmp_path / "i2", model="m")
+    assert ix._rel(root / "data" / "notes" / "x.md") == "data/notes/x.md"
+
+
+def _pre_fts_db(path):
+    d = sqlite3.connect(path)
+    d.executescript(
+        """
+        CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, created_at REAL NOT NULL);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+            role TEXT NOT NULL, content TEXT, tool_calls TEXT, tool_call_id TEXT, name TEXT,
+            created_at REAL NOT NULL);
+        INSERT INTO sessions VALUES('s1','t',0);
+        INSERT INTO messages(session_id, role, content, created_at) VALUES('s1','user','kerberoast me',0);
+        """
+    )
+    d.commit()
+    d.close()
+
+
+def test_history_pre_fts_db_is_indexed_and_deletable(tmp_path):
+    p = tmp_path / "old.sqlite3"
+    _pre_fts_db(p)
+    h = History(p)
+    assert h.fts
+    assert len(h.search("kerberoast")) == 1
+    assert h.delete_session("s1")  # used to raise "database disk image is malformed"
+    assert h.search("kerberoast") == []
+    h.close()
+
+
+def test_history_like_fallback_escapes_wildcards(tmp_path):
+    h = History(tmp_path / "h.sqlite3")
+    h.fts = False
+    s = h.new_session()
+    h.append(s, {"role": "user", "content": "100% sure"})
+    h.append(s, {"role": "user", "content": "a_b and plain"})
+    h.append(s, {"role": "user", "content": "axb"})
+    assert [m["content"] for m in h.search("%")] == ["100% sure"]
+    assert [m["content"] for m in h.search("a_b")] == ["a_b and plain"]

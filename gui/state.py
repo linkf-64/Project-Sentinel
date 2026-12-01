@@ -6,8 +6,15 @@ nothing is written. Qt-free.
 from __future__ import annotations
 
 import json
+import logging
+import os
+import shutil
+import tempfile
+import time
 from datetime import date, datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class GuiState:
@@ -17,12 +24,24 @@ class GuiState:
         if self.path and self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    for k in self.data:
-                        if isinstance(loaded.get(k), type(self.data[k])):
-                            self.data[k] = loaded[k]
-            except (OSError, ValueError):
-                pass  # a broken file must never stop the app; it is rewritten on the next change
+                if not isinstance(loaded, dict):
+                    raise ValueError("top level is not an object")
+                for k in self.data:
+                    if isinstance(loaded.get(k), type(self.data[k])):
+                        self.data[k] = loaded[k]
+                # chats: drop entries that are not {sid: dict}
+                self.data["chats"] = {s: v for s, v in self.data["chats"].items() if isinstance(v, dict)}
+            except (OSError, ValueError) as e:
+                self._backup_corrupt(e)  # never stop the app, but keep the broken file
+
+    def _backup_corrupt(self, err: Exception) -> None:
+        bak = self.path.with_name(self.path.name + f".{time.strftime('%Y%m%d-%H%M%S')}.bak")
+        try:
+            shutil.copy2(self.path, bak)
+            log.warning("gui state %s is unreadable (%s); copied to %s and starting with defaults",
+                        self.path, err, bak)
+        except OSError as e:
+            log.warning("gui state %s is unreadable (%s) and could not be backed up: %s", self.path, err, e)
 
     @classmethod
     def for_history(cls, history) -> "GuiState":
@@ -37,13 +56,24 @@ class GuiState:
     def _save(self) -> None:
         if not self.path:
             return
+        tmp = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
-            tmp.replace(self.path)
-        except OSError:
-            pass
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(self.data, indent=1))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            tmp = None
+        except OSError as e:
+            log.warning("could not save gui state %s: %s", self.path, e)
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     # ---- pinned chats
     def is_pinned(self, sid: str) -> bool:

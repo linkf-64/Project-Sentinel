@@ -60,8 +60,24 @@ class AudioSource:
     def stop(self) -> None: ...
 
 
+def _voice_devices() -> str:
+    """Input-capable devices, for error messages."""
+    try:
+        import sounddevice as sd
+
+        rows = [f"  {i}: {d['name']} (default rate {int(d['default_samplerate'])} Hz)"
+                for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
+        return "\n".join(rows) or "  (no input devices found)"
+    except Exception as e:  # noqa: BLE001
+        return f"  (could not list devices: {e})"
+
+
 class MicStream(AudioSource):
-    """16 kHz mono float32 capture. Device from cfg['voice']['input_device']."""
+    """Mono float32 capture, delivered to the listener at 16 kHz.
+
+    Device from cfg['voice']['input_device']. If cfg['voice']['sample_rate'] is not 16000,
+    the device is opened at that rate and each chunk is resampled to 16 kHz in read().
+    """
 
     def __init__(self, cfg: dict[str, Any], block_ms: int = 32):
         super().__init__()
@@ -71,6 +87,14 @@ class MicStream(AudioSource):
         self.block = int(self.sr * block_ms / 1000)
         self._stream = None
 
+    def read(self, timeout: float | None = 0.5) -> np.ndarray | None:
+        chunk = super().read(timeout)
+        if chunk is not None and self.sr != SR:
+            from .stt import resample
+
+            chunk = resample(chunk, self.sr, SR)
+        return chunk
+
     def _cb(self, indata, frames, t, status):  # audio thread
         self.push(indata[:, 0].copy())
 
@@ -79,11 +103,19 @@ class MicStream(AudioSource):
             return
         import sounddevice as sd
 
-        self._stream = sd.InputStream(
-            samplerate=self.sr, channels=1, dtype="float32",
-            blocksize=self.block, device=self.device, callback=self._cb,
-        )
-        self._stream.start()
+        try:
+            stream = sd.InputStream(
+                samplerate=self.sr, channels=1, dtype="float32",
+                blocksize=self.block, device=self.device, callback=self._cb,
+            )
+            stream.start()
+        except Exception as e:  # noqa: BLE001 - PortAudioError and friends
+            raise RuntimeError(
+                f"Cannot open the microphone (device={self.device!r}, {self.sr} Hz): {e}\n"
+                f"Set voice.input_device and voice.sample_rate in config.yaml. "
+                f"Input devices:\n{_voice_devices()}"
+            ) from e
+        self._stream = stream
 
     def stop(self) -> None:
         if self._stream is not None:

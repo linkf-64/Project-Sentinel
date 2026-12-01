@@ -14,18 +14,34 @@ from typing import Any
 
 THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
 _MARKERS = ("<tool_call>", "```", "{")
+LEAD_WINDOW = 300  # default chars held back at the start of a reply (when enabled) to spot a pre-filled "<think>" block
 
 
 class ThinkStripper:
     """Streaming filter removing <think>...</think> blocks (tags may split across chunks)."""
 
-    def __init__(self) -> None:
+    def __init__(self, lead_window: int = 0) -> None:
         self.buf = ""
         self.inside = False
         self.dropped = 0  # characters of thinking text removed so far
+        # Some chat templates pre-fill "<think>", so the stream is "reasoning</think>answer".
+        # Until we know which case this is, the first lead_window characters are held back.
+        self.lead_window = lead_window
+        self.started = lead_window <= 0
 
     def feed(self, text: str) -> str:
         self.buf += text
+        if not self.started:
+            close = self.buf.find(THINK_CLOSE)
+            opened = self.buf.find(THINK_OPEN)
+            if close >= 0 and (opened < 0 or close < opened):
+                self.dropped += close  # reasoning whose "<think>" the template already wrote
+                self.buf = self.buf[close + len(THINK_CLOSE):].lstrip("\n")
+                self.started = True
+            elif opened >= 0 or len(self.buf) > self.lead_window:
+                self.started = True
+            else:
+                return ""
         out = []
         while True:
             if self.inside:
@@ -51,6 +67,7 @@ class ThinkStripper:
         return "".join(out)
 
     def flush(self) -> str:
+        self.started = True
         rest = "" if self.inside else self.buf
         self.buf = ""
         return rest
@@ -79,13 +96,32 @@ def strip_think(text: str) -> str:
 
 # ---------------------------------------------------------------- JSON fallback
 
-def _coerce_call(obj: Any) -> dict | None:
+def tool_names(tools: list[dict] | None) -> set[str] | None:
+    """Names of the tools in OpenAI function schemas (None when no tools were given)."""
+    if not tools:
+        return None
+    names = set()
+    for t in tools:
+        fn = t.get("function") if isinstance(t, dict) else None
+        n = (fn or t).get("name") if isinstance(fn or t, dict) else None
+        if isinstance(n, str) and n:
+            names.add(n)
+    return names
+
+
+def _coerce_call(obj: Any, known: set[str] | None = None, need_args: bool = False) -> dict | None:
     if not isinstance(obj, dict):
         return None
     if isinstance(obj.get("function"), dict):  # OpenAI-ish nesting
         obj = obj["function"]
-    name = obj.get("tool") or obj.get("name") or obj.get("tool_name")
+    name = obj.get("tool")
+    if not name:
+        name = obj.get("name") or obj.get("tool_name")
+        if need_args and name and not any(k in obj for k in ("arguments", "parameters")):
+            return None  # {"name": "Alice", "age": 3} is data, not a call
     if not isinstance(name, str) or not name:
+        return None
+    if known is not None and name not in known:
         return None
     args = obj.get("arguments", obj.get("parameters", obj.get("args", {})))
     if isinstance(args, str):
@@ -120,11 +156,13 @@ def _json_objects(text: str) -> Iterator[Any]:
         i = end
 
 
-def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
+def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str, list[dict]]:
     """Extract tool calls from text. Returns (remaining_text, calls).
 
     Handles <tool_call>{...}</tool_call>, ```json fenced blocks and bare
-    {"tool": ..., "arguments": {...}} objects.
+    {"tool": ..., "arguments": {...}} objects. With `known` (tool names), only
+    calls to those tools are accepted; the {"name": ...} form (outside
+    <tool_call> tags) also needs an "arguments"/"parameters" key.
     """
     calls: list[dict] = []
     spans: list[tuple[int, int]] = []
@@ -132,7 +170,7 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
     for m in re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S):
         found = False
         for obj in _json_objects(m.group(1)):
-            c = _coerce_call(obj)
+            c = _coerce_call(obj, known)
             if c:
                 calls.append(c)
                 found = True
@@ -143,7 +181,7 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
             continue
         found = False
         for obj in _json_objects(m.group(1)):
-            c = _coerce_call(obj)
+            c = _coerce_call(obj, known, need_args=True)
             if c:
                 calls.append(c)
                 found = True
@@ -158,7 +196,7 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
             except json.JSONDecodeError:
                 i += 1
                 continue
-            c = _coerce_call(obj) if isinstance(obj, dict) and ("tool" in obj or "name" in obj) else None
+            c = _coerce_call(obj, known, need_args=True) if isinstance(obj, dict) and ("tool" in obj or "name" in obj) else None
             if c:
                 calls.append(c)
                 spans.append((i, end))
@@ -217,6 +255,43 @@ class _Holdback:
 
 # ---------------------------------------------------------------- client
 
+def _merge_tool_delta(acc: dict, by_idx: dict, by_id: dict, last: list, tc: Any) -> None:
+    """Merge one streamed tool_call fragment into `acc`.
+
+    Slots use an internal counter, because some servers send every parallel call with
+    index=0, or no index at all.  A fragment continues a slot when it has the same id or
+    index; a new id (or, without index, a new name) starts a new slot.
+    """
+    idx = getattr(tc, "index", None)
+    tid = getattr(tc, "id", None) or None
+    fn = getattr(tc, "function", None)
+    name = getattr(fn, "name", None) or "" if fn is not None else ""
+    args = getattr(fn, "arguments", None) or "" if fn is not None else ""
+    key: int | None
+    if tid and tid in by_id:
+        key = by_id[tid]
+    elif idx is not None:
+        key = by_idx.get(idx)
+        if key is not None and tid and acc[key]["id"] and acc[key]["id"] != tid and acc[key]["name"]:
+            key = None  # same index, different call id: a new parallel call
+    else:
+        key = None if (tid or name) else last[0]  # bare fragment continues the last call
+    if key is None:
+        key = len(acc)
+        acc[key] = {"id": None, "name": "", "args": ""}
+    slot = acc[key]
+    if idx is not None:
+        by_idx[idx] = key
+    last[0] = key
+    if tid:
+        slot["id"] = tid
+        by_id[tid] = key
+    if name:
+        slot["name"] += name
+    if args:
+        slot["args"] += args
+
+
 class OpenAICompatLLM:
     def __init__(self, cfg: dict[str, Any], client: Any | None = None) -> None:
         c = cfg["llm"]
@@ -226,6 +301,9 @@ class OpenAICompatLLM:
         self.max_tokens = c.get("max_tokens", 1024)
         self.mode = c.get("tool_calling", "auto")
         self.extra_body = c.get("extra_body") or None
+        # Hold back this many leading characters to catch "reasoning</think>answer" streams
+        # (templates that pre-fill <think>). 0 = off: replies stream with no delay.
+        self.think_lead_window = int(c.get("think_lead_window", 0) or 0)
         quick = (cfg.get("agent") or {}).get("quick") or {}
         # "quick answers" skill: limit hidden thinking (0/None = no limit)
         self.think_budget = int(quick.get("max_think_chars") or 0) if quick.get("enabled") else 0
@@ -244,6 +322,15 @@ class OpenAICompatLLM:
     def set_turn(self, profile: dict[str, Any] | None) -> None:
         """Per-question overrides (auto effort): think (bool), max_tokens, max_think_chars."""
         self._turn = dict(profile or {})
+
+    def _lead_window(self) -> int:
+        """Lead buffer for ThinkStripper: configured, or LEAD_WINDOW when thinking was asked for."""
+        if self.think_lead_window:
+            return self.think_lead_window
+        body = self.extra_body or {}
+        if self._turn.get("think") or (self._turn.get("think") is None and body.get("think") is True):
+            return LEAD_WINDOW
+        return 0
 
     def _kwargs(self, messages, tools, stream, extra_body=None):
         kw: dict[str, Any] = dict(model=self.model, messages=messages, stream=stream,
@@ -283,10 +370,24 @@ class OpenAICompatLLM:
                    extra_body: dict | None = None, budget: int = 0) -> Iterator[dict]:
         kw = self._kwargs(messages, tools, stream, extra_body)
         resp = self.client.chat.completions.create(**kw)
+        try:
+            yield from self._consume(resp, tools, stream, budget)
+        finally:  # also runs on generator.close() (agent cancel) and on errors mid-stream
+            close = getattr(resp, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    def _consume(self, resp: Any, tools: list[dict] | None, stream: bool, budget: int) -> Iterator[dict]:
         fallback = self.mode in ("json_fallback", "auto") and bool(tools)
-        think = ThinkStripper()
+        think = ThinkStripper(self._lead_window())
         hold = _Holdback(self.mode == "json_fallback") if fallback else None
-        acc: dict[int, dict] = {}
+        acc: dict[int, dict] = {}   # internal slot key -> partial call (not the server's index)
+        by_idx: dict[Any, int] = {}  # server index -> slot key
+        by_id: dict[str, int] = {}
+        last: list[int | None] = [None]
         full_text = ""
         reasoning = 0   # characters in a separate reasoning field (Ollama "reasoning", vLLM "reasoning_content")
         said = False    # True after the first visible text or tool call
@@ -314,26 +415,13 @@ class OpenAICompatLLM:
                 if out:
                     said = True
                     yield {"content": out}
-            if budget and think.dropped + reasoning > budget:
-                close = getattr(resp, "close", None)
-                if close:
-                    close()
-                if not said and not acc:
+            for tc in getattr(d, "tool_calls", None) or []:
+                _merge_tool_delta(acc, by_idx, by_id, last, tc)
+            # A tool call in progress is never cut off (its arguments would be lost).
+            if budget and not acc and think.dropped + reasoning > budget:
+                if not said:
                     raise ThinkOverflow
                 break  # thinking after the answer started: keep what was said, stop here
-            for tc in getattr(d, "tool_calls", None) or []:
-                idx = getattr(tc, "index", None)
-                if idx is None:
-                    idx = len(acc)
-                slot = acc.setdefault(idx, {"id": None, "name": "", "args": ""})
-                if getattr(tc, "id", None):
-                    slot["id"] = tc.id
-                fn = getattr(tc, "function", None)
-                if fn is not None:
-                    if getattr(fn, "name", None):
-                        slot["name"] += fn.name
-                    if getattr(fn, "arguments", None):
-                        slot["args"] += fn.arguments
 
         tail = think.flush()
         if tail:
@@ -359,7 +447,7 @@ class OpenAICompatLLM:
             if calls:
                 pass  # native calls win; drop any held JSON-ish text
             else:
-                prose, parsed = parse_text_tool_calls(leftover)
+                prose, parsed = parse_text_tool_calls(leftover, tool_names(tools))
                 if parsed:
                     calls = parsed
                     if prose.strip():

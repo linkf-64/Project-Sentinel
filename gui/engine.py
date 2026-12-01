@@ -38,8 +38,10 @@ class GuiConfirmer:
     def __init__(self, timeout_s: float = CONFIRM_TIMEOUT_S) -> None:
         self.timeout_s = timeout_s
         self._handler: Callable[[str, Callable[[str | None], None]], None] | None = None
-        self._pending: list[tuple[threading.Event, list]] = []
+        self._pending: list[tuple[threading.Event, list, Callable]] = []
         self._lock = threading.Lock()
+        # on_abort(reply, reason): the request ended without an answer ("timeout" | "cancelled"); the UI closes its dialog.
+        self.on_abort: Callable[[Callable[[str | None], None], str], None] | None = None
 
     def set_handler(self, handler: Callable[[str, Callable[[str | None], None]], None] | None) -> None:
         """handler(prompt, reply): call reply(text) from the UI thread; reply(None) = closed/cancelled."""
@@ -57,10 +59,11 @@ class GuiConfirmer:
                 ev.set()
 
         with self._lock:
-            self._pending.append((ev, box))
+            self._pending.append((ev, box, reply))
         try:
             handler(prompt, reply)
             if not ev.wait(self.timeout_s):
+                self._abort(reply, "timeout")
                 return False
         except Exception:  # noqa: BLE001 - a broken UI must deny, never approve
             return False
@@ -75,10 +78,19 @@ class GuiConfirmer:
         """Deny every open request (kill switch)."""
         with self._lock:
             pending = list(self._pending)
-        for ev, box in pending:
+        for ev, box, reply in pending:
             if not ev.is_set():
                 box.append(None)
                 ev.set()
+                self._abort(reply, "cancelled")
+
+    def _abort(self, reply, reason: str) -> None:
+        cb = self.on_abort
+        if cb is not None:
+            try:
+                cb(reply, reason)
+            except Exception:  # noqa: BLE001 - a broken UI must not change the answer (deny)
+                pass
 
 
 class _ObservedTool:
@@ -161,6 +173,7 @@ class Engine:
         self._busy = threading.Event()
         self._idle = threading.Event()
         self._idle.set()
+        self.tools_off: set[str] = set()
         self._index = None
         self._index_lock = threading.Lock()
         self._tts = None
@@ -190,7 +203,37 @@ class Engine:
         tools = getattr(agent, "tools", None)
         if isinstance(tools, dict):
             agent.tools = {n: _ObservedTool(t, self._tool_event) for n, t in tools.items()}
+            orig_set_tools = getattr(agent, "set_tools", None)
+            if callable(orig_set_tools):
+                def set_tools(new_tools, _orig=orig_set_tools, _agent=agent):
+                    _orig(new_tools)  # reload_tools: the agent rebuilds its tools ...
+                    self._reapply_tools(_agent)  # ... so observe them again and re-apply the GUI switches
+
+                try:
+                    agent.set_tools = set_tools
+                except Exception:  # noqa: BLE001
+                    pass
         self.session = sess
+
+    def set_tools_off(self, names) -> None:
+        """Tools the user switched off in the GUI; kept applied when the agent rebuilds its tools."""
+        self.tools_off = set(names)
+
+    def _reapply_tools(self, agent) -> None:
+        def wrap(d):
+            return {n: (t if isinstance(t, _ObservedTool) else _ObservedTool(t, self._tool_event))
+                    for n, t in d.items()}
+
+        off = self.tools_off
+        try:
+            full = getattr(agent, "_gui_all_tools", None)
+            if full is not None:
+                agent._gui_all_tools = (wrap(full[0]), full[1])
+            agent.tools = {n: t for n, t in wrap(agent.tools).items() if n not in off}
+            if hasattr(agent, "schemas"):
+                agent.schemas = [sc for sc in agent.schemas if (sc.get("function") or sc).get("name") not in off]
+        except Exception:  # noqa: BLE001
+            pass
 
     def _tool_event(self, phase: str, name: str, args: dict) -> None:
         self._set_state("tool" if phase == "start" else "thinking")
@@ -461,13 +504,13 @@ class Engine:
         self._compact_idle.wait(120)  # a summary of the last turns may still run (usually done by now)
         reply: str | None = None
         if sess.cancel.is_set():  # stopped before the question started
-            self._busy.clear()
-            self._idle.set()
             self._set_state("listening" if self._voice_on else "idle")
             try:
-                on_done("")
+                on_done("")  # before _busy/_idle: the next turn must queue its events after this one
             except Exception:  # noqa: BLE001
                 pass
+            self._busy.clear()
+            self._idle.set()
             return
         tts = self._tts if self.speak_replies else None
         ack, self._ack_next = getattr(self, "_ack_next", False), False
@@ -501,13 +544,13 @@ class Engine:
             except Exception:  # noqa: BLE001
                 pass
         finally:
-            self._busy.clear()
-            self._idle.set()
             self._set_state("listening" if self._voice_on else "idle")
             try:
-                on_done(reply)
+                on_done(reply)  # first: a voice question that wakes on _idle must queue after this event
             except Exception:  # noqa: BLE001
                 pass
+            self._busy.clear()
+            self._idle.set()
             if reply is not None:
                 self._compact_later(sess)
 
@@ -537,13 +580,13 @@ class Engine:
     def stop(self) -> None:
         """Kill switch: abort generation, running tool, speech and any open confirmation."""
         self.confirmer.cancel_pending()
+        if self.session is not None:
+            self.session.stop()  # cancel first: the turn thread must not queue a new sentence for the TTS
         if self._tts is not None:
             try:
                 self._tts.stop()
             except Exception:  # noqa: BLE001
                 pass
-        if self.session is not None:
-            self.session.stop()
 
     # ---- notes
     def _notes(self):

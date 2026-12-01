@@ -5,6 +5,7 @@ finishes (or stop() is called); sentence N+1 is synthesized while N plays.
 """
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -17,6 +18,7 @@ import numpy as np
 from voice.audio_out import AudioSink, SoundDeviceSink
 from voice.text_clean import SentenceSplitter
 
+log = logging.getLogger(__name__)
 _END = object()
 
 
@@ -76,7 +78,7 @@ class _BaseTTS:
             try:
                 self._acks.append(list(self._synth(p)))
             except Exception:  # noqa: BLE001 - an ack is optional
-                pass
+                log.exception("ack synthesis failed for %r", p)
 
     def _next_ack(self) -> list[tuple[np.ndarray, int]]:
         if not self._acks:
@@ -129,7 +131,7 @@ class _BaseTTS:
         try:
             self.sink.abort()
         except Exception:
-            pass
+            log.exception("sink.abort failed")
         for q in (s.sent_q, s.audio_q):
             try:
                 while True:
@@ -157,7 +159,7 @@ class _BaseTTS:
                 if not _put(s.sent_q, sent, s.stop):
                     return
         except Exception:
-            pass
+            log.exception("TTS feed thread failed")
         finally:
             _put(s.sent_q, _END, s.stop)
 
@@ -174,7 +176,7 @@ class _BaseTTS:
                     if s.stop.is_set() or not _put(s.audio_q, (audio, sr), s.stop):
                         return
         except Exception:
-            pass
+            log.exception("TTS synthesis thread failed (no audio for this turn)")
         finally:
             _put(s.audio_q, _END, s.stop)
 
@@ -196,7 +198,7 @@ class _BaseTTS:
                 if not self.sink.play(audio, sr, s.stop):
                     break
         except Exception:
-            pass
+            log.exception("TTS playback thread failed (no audio for this turn)")
         finally:
             s.done.set()
 
@@ -209,7 +211,7 @@ class PiperTTS(_BaseTTS):
             from piper import PiperVoice
             from core.config import resolve
             name = t.get("piper_voice", "en_US-lessac-medium")
-            path = Path(resolve(t.get("piper_dir", "models/piper"))) / f"{name}.onnx"
+            path = Path(resolve(t.get("voice_dir") or t.get("piper_dir") or "models/piper")) / f"{name}.onnx"
             voice = PiperVoice.load(path)
         from piper import SynthesisConfig
         self.voice = voice

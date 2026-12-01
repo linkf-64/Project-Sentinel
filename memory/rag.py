@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
 import threading
 from dataclasses import dataclass
@@ -9,10 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
-from core.config import load_config, resolve
+from core.config import ROOT, load_config, resolve
 
 EXTS = {".md", ".markdown", ".txt"}
 TABLE = "chunks"
+META_FILE = "index_meta.json"
+log = logging.getLogger(__name__)
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 WINDOW_TOKENS = 500
 OVERLAP_TOKENS = 60
@@ -100,6 +104,10 @@ class NotesIndex:
         self.index_dir = Path(index_dir) if index_dir else resolve(m["index_dir"])
         self.model_name = model or m["embedding_model"]
         self.top_k = int(m.get("top_k", 5))
+        try:  # citation prefix: the configured notes dir, relative to the project root
+            self._prefix = self.notes_dir.resolve().relative_to(ROOT.resolve()).as_posix()
+        except ValueError:
+            self._prefix = self.notes_dir.name
         self._embedder = None
         self._lock = threading.RLock()
         self._db = None
@@ -128,7 +136,7 @@ class NotesIndex:
         return db.open_table(TABLE) if TABLE in names else None
 
     def _rel(self, p: Path) -> str:
-        return "notes/" + p.relative_to(self.notes_dir).as_posix()
+        return f"{self._prefix}/{p.relative_to(self.notes_dir).as_posix()}"
 
     def _scan(self) -> dict[str, Path]:
         if not self.notes_dir.exists():
@@ -146,28 +154,48 @@ class NotesIndex:
         rows = t.search().select(["path", "hash"]).limit(10_000_000).to_list()
         return {r["path"]: r["hash"] for r in rows}
 
+    def _meta_path(self) -> Path:
+        return self.index_dir / META_FILE
+
+    def _read_meta(self) -> dict:
+        try:
+            return json.loads(self._meta_path().read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _write_meta(self) -> None:
+        self.index_dir.mkdir(parents=True, exist_ok=True)
+        self._meta_path().write_text(json.dumps({"embedding_model": self.model_name}))
+
     # -- public
     def reindex(self, full: bool = False) -> dict[str, int]:
         with self._lock:
             files = self._scan()
+            stats: dict = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0, "empty": 0, "chunks": 0}
+            old_model = self._read_meta().get("embedding_model")
+            if not full and self._table() is not None and old_model and old_model != self.model_name:
+                msg = (f"embedding model changed ({old_model} -> {self.model_name}): "
+                       "rebuilding the whole notes index")
+                log.warning(msg)
+                stats["note"] = msg
+                full = True
             known = {} if full else self._indexed()
-            stats = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0, "chunks": 0}
             rows: list[dict] = []
             to_delete: list[str] = []
-            if full and self._table() is not None:
-                self._conn().drop_table(TABLE)
             for rel, p in files.items():
                 data = p.read_bytes()
                 h = hashlib.sha256(data).hexdigest()
                 if known.get(rel) == h:
                     stats["unchanged"] += 1
                     continue
+                chunks = chunk_text(data.decode("utf-8", errors="replace"))
                 if rel in known:
                     to_delete.append(rel)
                     stats["updated"] += 1
-                else:
+                elif chunks:
                     stats["added"] += 1
-                chunks = chunk_text(data.decode("utf-8", errors="replace"))
+                else:
+                    stats["empty"] += 1  # nothing to index: not counted as added
                 if not chunks:
                     continue
                 vecs = self._embed([(c.heading + "\n" if c.heading else "") + c.text for c in chunks])
@@ -178,15 +206,23 @@ class NotesIndex:
             gone = [r for r in known if r not in files]
             stats["removed"] = len(gone)
             to_delete += gone
-            t = self._table()
-            if t is not None and to_delete:
-                quoted = ",".join("'" + r.replace("'", "''") + "'" for r in to_delete)
-                t.delete(f"path IN ({quoted})")
-            if rows:
-                if t is None:
-                    self._conn().create_table(TABLE, data=rows)
-                else:
-                    t.add(rows)
+            # Everything is embedded by now; only now touch the stored index.
+            if full:
+                if rows:
+                    self._conn().create_table(TABLE, data=rows, mode="overwrite")
+                elif self._table() is not None:
+                    self._conn().drop_table(TABLE)
+            else:
+                t = self._table()
+                if t is not None and to_delete:
+                    quoted = ",".join("'" + r.replace("'", "''") + "'" for r in to_delete)
+                    t.delete(f"path IN ({quoted})")
+                if rows:
+                    if t is None:
+                        self._conn().create_table(TABLE, data=rows)
+                    else:
+                        t.add(rows)
+            self._write_meta()
             stats["chunks"] = self.count()
             return stats
 

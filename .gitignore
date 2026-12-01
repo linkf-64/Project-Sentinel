@@ -18,3 +18,8 @@ finetune/data/public/
 docker/searxng/.env
 data/vm/
 config.local.yaml
+
+# local artifacts
+*.tgz
+Claude outputs/
+data/gui_state.json

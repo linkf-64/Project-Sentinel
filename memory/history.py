@@ -42,6 +42,7 @@ class History:
             """
         )
         try:
+            had_fts = d.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone() is not None
             d.executescript(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
@@ -54,6 +55,10 @@ class History:
                 END;
                 """
             )
+            if not had_fts and d.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+                # FTS added to a DB that already has messages: index the old rows once, or a later
+                # delete trigger would fail with "database disk image is malformed".
+                d.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
             self.fts = True
         except sqlite3.OperationalError:
             self.fts = False
@@ -138,8 +143,8 @@ class History:
                 ).fetchall()
             else:
                 rows = self._db.execute(
-                    "SELECT * FROM messages WHERE content LIKE ? ORDER BY id DESC LIMIT ?",
-                    (f"%{query}%", limit),
+                    "SELECT * FROM messages WHERE content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+                    ("%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit),
                 ).fetchall()
         return [{"session_id": r["session_id"], **self._to_msg(r)} for r in rows]
 

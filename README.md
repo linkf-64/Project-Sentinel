@@ -64,13 +64,17 @@ uv run python main.py --text
 uv run python main.py --voice
 ```
 
-1. Press the push-to-talk hotkey (`Ctrl+Alt+Space`).
+1. Start push-to-talk. Wayland has no global hotkey, so bind a KDE shortcut to `uv run python -m voice.ptt toggle`. Or use the Mic button in the GUI.
 2. Speak.
-3. Stop. Sentinel transcribes, thinks and speaks.
+3. Start the same command again to stop. Sentinel transcribes, thinks and speaks.
 
-To stop Sentinel, say "Sentinel, stop", or press `Ctrl+Alt+K`.
+How to stop Sentinel:
 
-On KDE Wayland, you must bind the hotkeys yourself. See `voice/README.md`.
+- In `push_to_talk` mode, "Sentinel, stop" is heard only after you press push-to-talk.
+- The instant kill switch is the PTT socket `kill` command (`uv run python -m voice.ptt kill`, bind it to a second KDE shortcut) or the Stop button in the GUI.
+- In always-on modes (`wakeword`, `both`, `always`), "Sentinel, stop" works at any time.
+
+See `voice/README.md` for the shortcut steps.
 
 ### Example requests
 
@@ -172,7 +176,7 @@ All settings are in `config.yaml`. You do not change code.
 | `voice/` | Speech-to-text, VAD, push-to-talk, text-to-speech |
 | `tools/` | Tool layer, scope checks, audit log |
 | `memory/` | Chat history and notes search |
-| `finetune/` | Fine-tuning pipeline (not complete) |
+| `finetune/` | Fine-tuning pipeline (dataset, QLoRA training, eval and GGUF/Ollama export) |
 | `docker/` | Kali image and lab |
 | `docs/` | Hardware report, model bake-off, lab guide |
 | `scripts/` | Setup, audit viewer, bake-off, TTS demo |
@@ -196,7 +200,7 @@ scripts/uninstall_desktop.sh    # removes them
 ```
 
 Risky actions open a red confirmation dialog. Only the exact word `confirm` approves. The Stop button is the kill switch.
-Voice mode needs a microphone. In push-to-talk mode, hold the Mic button or Ctrl+Alt+Space to talk.
+Voice mode needs a microphone. In push-to-talk mode, use the Mic button or a KDE shortcut bound to `uv run python -m voice.ptt toggle`.
 
 ## Tests
 

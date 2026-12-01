@@ -85,3 +85,43 @@ def test_ptt_mode(cfg, wav, tmp_path):
     assert len(got) == 1
     assert len(got[0]) >= len(clip) and L.speech_started.is_set()
     assert len(got[0]) <= len(clip) + 8000
+
+
+def test_listen_loop_reports_error_and_signals_main_loop():
+    import queue
+
+    from voice.voice_loop import LISTEN_FAILED, listen_loop
+
+    class Boom:
+        last_text = None
+
+        def utterances(self):
+            raise RuntimeError("no input device [x]")
+            yield  # pragma: no cover
+
+    class Con:
+        def __init__(self):
+            self.lines = []
+
+        def print(self, *a, **k):
+            self.lines.append(str(a[0]))
+
+    q, con = queue.Queue(), Con()
+    t = threading.Thread(target=listen_loop, args=(Boom(), q, con), daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive()
+    assert q.get_nowait() is LISTEN_FAILED
+    assert any("no input device" in line for line in con.lines)
+
+
+def test_micstream_resamples_to_16k(vcfg):
+    import copy
+
+    from voice.audio_in import MicStream
+
+    c = copy.deepcopy(vcfg)
+    c["voice"]["sample_rate"] = 48000
+    m = MicStream(c)
+    m.push(np.zeros(1536, np.float32))
+    assert len(m.read(0.1)) == 512
