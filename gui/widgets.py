@@ -6,7 +6,7 @@ import time
 import zlib
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPolygonF, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -979,6 +979,12 @@ class ToolsPopup(QFrame):
         self._tab = "builtin"
         self._set_tab("builtin")
 
+    hidden_at = 0.0  # when the list last closed (a click on the drop-down that closed it must not reopen it)
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        self.hidden_at = time.monotonic()
+        super().hideEvent(ev)
+
     def set_entries(self, entries: list[dict], summary: str, accent: str, note: str = "") -> None:
         self.entries, self.accent, self.note = entries, accent, note
         self.summary.setText(summary)
@@ -1364,3 +1370,20 @@ class ModelPicker(QWidget):
             pass
         self.hide()
         self.deleteLater()
+
+
+class ChevronButton(QPushButton):
+    """A pill button with a small down arrow on the right, so it reads as a drop-down box."""
+
+    def paintEvent(self, ev) -> None:  # noqa: N802
+        super().paintEvent(ev)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor("#a0a0a8"), 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        x, y = self.width() - 18, self.height() / 2
+        p.drawPolyline(QPolygonF([QPointF(x - 4, y - 2), QPointF(x, y + 2), QPointF(x + 4, y - 2)]))
+        p.end()
+

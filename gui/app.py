@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
-from gui.widgets import (ElidedLabel, KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup,
+from gui.widgets import (ChevronButton, ElidedLabel, KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup,
                          dot_icon, icon)
 from gui.state import GuiState, date_group
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
@@ -287,6 +287,9 @@ QFrame#railSep {{ background: {BORDER}; min-height: 1px; max-height: 1px; }}
 QToolButton#railDot {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
 QToolButton#railDot:hover {{ background: {SURFACE2}; }}
 QToolButton#railDot:checked {{ background: {BG}; border-color: {BORDER2}; }}
+QPushButton#toolsPill {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 17px;
+  padding: 6px 30px 6px 12px; min-height: 22px; text-align: left; }}
+QPushButton#toolsPill:hover {{ border-color: {GLOW}; }}
 QToolButton#toolsBtn {{ background: transparent; border: 1px solid {BORDER}; border-radius: 11px;
   padding: 6px 12px 6px 8px; color: {TEXT}; }}
 QToolButton#toolsBtn:hover {{ background: {SURFACE}; border-color: {BORDER2}; }}
@@ -1049,6 +1052,11 @@ class MainWindow(QMainWindow):
                                    "Each model keeps its own level.")
         self.effort_box.setCurrentIndex(max(0, self.effort_box.findData(self.engine.effort)))
         cl0.addWidget(self.effort_box)
+        self.tools_btn = ChevronButton("Tools")  # drop-down: the Tools & plug-ins list opens underneath
+        self.tools_btn.setObjectName("toolsPill")
+        self.tools_btn.setIconSize(QSize(16, 16))
+        self.tools_btn.setToolTip("Tools and plug-ins: see what Sentinel can use, and switch tools on or off")
+        cl0.addWidget(self.tools_btn)
         self.mode_box = QComboBox(center)  # hidden: the Regular/Kali switch drives it
         for key, text in MODE_LABELS.items():
             self.mode_box.addItem(text, key)
@@ -1081,14 +1089,6 @@ class MainWindow(QMainWindow):
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(4)
-        self.tools_btn = QToolButton()
-        self.tools_btn.setObjectName("toolsBtn")
-        self.tools_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.tools_btn.setIconSize(QSize(18, 18))
-        self.tools_btn.setText("Tools")
-        self.tools_btn.setToolTip("Tools and plug-ins: see what Sentinel can use, and switch tools on or off")
-        rl.addWidget(self.tools_btn)
-        rl.addSpacing(4)
         self.tools_popup = ToolsPopup(self)
         self.panel_action = QAction("Scope and findings panel", self)
         self.panel_action.setCheckable(True)
@@ -1419,7 +1419,7 @@ class MainWindow(QMainWindow):
             lambda: self.filter_menu.exec(self.search.mapToGlobal(self.search.rect().bottomRight())
                                           - QPoint(self.filter_menu.sizeHint().width(), -4)))
         self.sessions.itemSelectionChanged.connect(self._sync_rows)
-        self.tools_btn.clicked.connect(self.open_tools)
+        self.tools_btn.clicked.connect(self.toggle_tools)
         self.tools_popup.toggled.connect(self.on_tool_switch)
         self.tools_popup.add_sample.connect(self.add_sample_plugin)
         self.tools_popup.reload_requested.connect(self.reload_plugins)
@@ -1685,7 +1685,7 @@ class MainWindow(QMainWindow):
         self.rail_expand.setIcon(icon("right", MUTED))
         self.rail_new.setIcon(icon("pencil", MUTED))
         self.rail_search.setIcon(icon("search", MUTED))
-        self.tools_btn.setIcon(icon("puzzle", MUTED, size=18))
+        self.tools_btn.setIcon(icon("puzzle", MUTED, size=16))
 
     # ---- sessions
     def refresh_sessions(self, animate: bool = False) -> None:
@@ -1986,10 +1986,19 @@ class MainWindow(QMainWindow):
         note = ("Skipped plug-ins: " + "; ".join(errs)) if errs else ""
         self.tools_popup.set_entries(entries, self._tools_summary(entries),
                                      (self._theme or {}).get("accent", ACCENT), note)
-        x = self.tools_btn.width() - self.tools_popup.width()
-        self.tools_popup.move(self.tools_btn.mapToGlobal(QPoint(x, self.tools_btn.height() + 6)))
+        pos = self.tools_btn.mapToGlobal(QPoint(0, self.tools_btn.height() + 6))  # drops down under the box
+        scr = self.tools_btn.screen().availableGeometry() if self.tools_btn.screen() else None
+        if scr is not None:  # keep the whole list on screen
+            pos.setX(max(scr.left() + 8, min(pos.x(), scr.right() - self.tools_popup.width() - 8)))
+        self.tools_popup.move(pos)
         self.tools_popup.show()
         self.tools_popup.raise_()
+
+    def toggle_tools(self) -> None:
+        if self.tools_popup.isVisible():
+            self.tools_popup.hide()
+        elif time.monotonic() - self.tools_popup.hidden_at > 0.25:  # this click did not just close it
+            self.open_tools()
 
     def on_tool_switch(self, name: str, on: bool) -> None:
         self.gui_state.set_tool(name, on)
