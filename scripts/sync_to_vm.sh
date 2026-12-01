@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copy the Sentinel code from this laptop to the Kali VM (~/Sentinel) and update its Python packages.
-# VM-only files stay: config.local.yaml, data/history*, data/index, logs, .venv.
+# VM-only files stay: config.local.yaml, data/history*, data/gui_state.json (pins, tool switches), data/index,
+# logs, .venv.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VM="${SENTINEL_VM:-kali-linux}"
@@ -13,7 +14,8 @@ SSH="ssh -i $HOME/.ssh/sentinel_kali -o UserKnownHostsFile=$HOME/.ssh/sentinel_k
 rsync -a --delete -e "$SSH" \
   --exclude='.venv/' --exclude='.git/' --exclude='models/' --exclude='finetune/outputs/' \
   --exclude='__pycache__/' --exclude='.pytest_cache/' \
-  --exclude='/data/history.sqlite3*' --exclude='/data/index/' --exclude='/data/vm/' --exclude='/logs/' \
+  --exclude='/data/history.sqlite3*' --exclude='/data/gui_state.json' --exclude='/data/index/' \
+  --exclude='/data/vm/' --exclude='/logs/' \
   --exclude='docker/searxng/.env' --exclude='/config.local.yaml' --exclude='/reports/' \
   "$ROOT/" "$USER_NAME@$ip:Sentinel/"
 $SSH "$USER_NAME@$ip" 'cd ~/Sentinel && ~/.local/bin/uv sync --frozen -q && echo "VM updated"'
