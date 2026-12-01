@@ -54,6 +54,10 @@ Safety:
 |---|---|---|
 | `convert` | all | base64/hex/url/html/rot13 encode and decode, hashes (also NTLM), hash type, JWT decode with weak-setting notes, subnet maths. Offline. Also at Low effort. |
 | `cve_info` | all | Official CVE.org record: description, CVSS, CWE, affected versions, references. Read-only internet; off when `tools.internet.enabled` is false. |
+| `cve_search` | all | Find CVEs for a product/version keyword (NVD API), newest first. Read-only internet. |
+| `exploit_search` | kali | Public GitHub repositories (PoC/exploit code) for a CVE, sorted by stars. Unverified code, marked untrusted. Read-only internet. |
+| `gtfobins` | kali | GTFOBins entry for a binary: how to get a shell, escalate, or read/write files via sudo/SUID/capabilities. Read-only internet. |
+| `find_file` | all | Find files by name (wildcards ok) inside Sentinel's own configured `tools.files` folders, skipping the deny list. Offline. |
 | `system_info` | regular | Service status, top processes, system log errors, folder size. |
 | `osint` | kali | whois, DNS records. Passive: no scope check. |
 | `recon` | kali | http_headers (curl), tls (sslscan), waf (wafw00f), smb_shares (smbclient), dns_enum (dnsrecon). Scope-checked. |
