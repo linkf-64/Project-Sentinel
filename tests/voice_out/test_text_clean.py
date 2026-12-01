@@ -94,3 +94,33 @@ def test_emits_sentence_before_stream_ends():
     assert sp.feed("Hello there") == []
     assert sp.feed(".") == []          # undecided until whitespace
     assert sp.feed(" Next") == ["Hello there."]
+
+
+# ---------------------------------------------------------------- first clause early (S6)
+def _feed_words(sp, text):
+    out = []
+    for w in text.split(" "):
+        out += sp.feed(w + " ")
+    return out
+
+
+def test_long_first_sentence_spoken_from_first_clause():
+    sp = SentenceSplitter()
+    text = "A reverse shell is a connection from the target back to you, so your listener gets a shell."
+    out = _feed_words(sp, text) + sp.flush()
+    assert out[0] == "A reverse shell is a connection from the target back to you,"
+    assert out[1].startswith("so your listener")
+
+
+def test_short_first_sentence_and_later_sentences_not_split():
+    sp = SentenceSplitter()
+    text = "SMB uses port 445, mostly. Later sentences stay whole, even with commas, until they end."
+    out = _feed_words(sp, text) + sp.flush()
+    assert out[0] == "SMB uses port 445, mostly."
+    assert out[1] == "Later sentences stay whole, even with commas, until they end."
+
+
+def test_first_clause_split_can_be_off():
+    sp = SentenceSplitter(first_clause_min=0)
+    text = "A reverse shell is a connection from the target back to you, so your listener gets a shell."
+    assert (_feed_words(sp, text) + sp.flush()) == [text]

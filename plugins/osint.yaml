@@ -1,0 +1,12 @@
+# Passive lookups: they ask WHOIS/DNS servers, not the target. No scope check.
+name: osint
+description: Passive lookups (do not touch the target).
+run_on: kali
+risk: read
+timeout_s: 30
+actions:
+  whois: {description: "registration data", command: ["whois", "{query}"], max_lines: 60}
+  dns: {description: "A, AAAA and MX records", command: ["host", "{query}"]}
+params:
+  query: {description: "Domain or IP.", pattern: "[A-Za-z0-9.:-]+"}
+modes: [kali]

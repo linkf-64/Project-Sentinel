@@ -116,6 +116,26 @@ def _virsh(cfg: dict, *args: str, timeout: float = 30) -> subprocess.CompletedPr
     return _run(["virsh", "-c", vm_cfg(cfg)["libvirt_uri"], *args], timeout)
 
 
+_STARTED_HERE: set[str] = set()  # VMs that this process booted (so it may offer to shut them down)
+
+
+def started_here(cfg: dict) -> bool:
+    return vm_cfg(cfg)["name"] in _STARTED_HERE
+
+
+def shutdown_vm(cfg: dict) -> tuple[bool, str]:
+    """Ask the VM to shut down (ACPI, like the power button). Frees its RAM."""
+    v = vm_cfg(cfg)
+    try:
+        p = _virsh(cfg, "shutdown", v["name"], timeout=30)
+    except FileNotFoundError:
+        return False, "virsh is not installed (libvirt)."
+    if p.returncode != 0:
+        return False, f"Could not shut down the VM: {(p.stderr or p.stdout).strip()[-200:]}"
+    _STARTED_HERE.discard(v["name"])
+    return True, f"The Kali VM ({v['name']}) is shutting down."
+
+
 def vm_state(cfg: dict) -> str:
     try:
         p = _virsh(cfg, "domstate", vm_cfg(cfg)["name"])
@@ -204,6 +224,7 @@ def ensure_vm(cfg: dict, log: Callable[[str], None] = lambda m: None, wait_s: fl
             return False, "virsh is not installed (libvirt)."
         if p.returncode != 0:
             return False, f"Could not start the VM: {(p.stderr or p.stdout).strip()[-200:]}"
+        _STARTED_HERE.add(v["name"])
     open_console(cfg, log)  # show the VM (also when it already ran without a window)
     # 3. SSH
     end, last = time.monotonic() + wait_s, None

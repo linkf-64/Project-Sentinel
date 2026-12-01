@@ -190,6 +190,7 @@ class Plan:
     argv: list[str] = field(default_factory=list)
     timeout: float = 300
     excluded_ok: dict = field(default_factory=dict)  # target -> excluded addrs that will be skipped (nmap only)
+    confirm: str = ""          # non-empty: ask the user this (type 'confirm') before running
 
 
 class KaliArgv(list):
@@ -313,6 +314,13 @@ class BaseTool:
                     state["scope"] += ";blocked:destructive"
                     return done(ToolResult(False, "Destructive command not confirmed.",
                                            "Blocked: destructive command was not confirmed.", blocked=True))
+        if plan.confirm:
+            ok = self._confirm(plan.confirm + "\nSay 'confirm' to do it.")
+            state["confirmed"] = ok
+            if not ok:
+                state["scope"] += ";blocked:not_confirmed"
+                return done(ToolResult(False, "The user did not confirm this change.",
+                                       "Blocked: the change was not confirmed.", blocked=True))
         if oos:
             names = ", ".join(d.target for d in oos)
             ok = False

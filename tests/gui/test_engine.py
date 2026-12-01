@@ -590,14 +590,15 @@ def test_effort_per_model_and_session_rebuild(cfg):
         return FakeSession(c, confirmer, history, sid)
 
     e = Engine(cfg, history=History(":memory:"), session_factory=factory)
-    assert e.effort == "medium" and seen[-1] == "medium"
+    start = cfg["agent"]["effort"]["default"]
+    assert e.effort == start and seen[-1] == start
     sid = e.session_id
     e.set_effort("low")
     assert e.effort == "low" and seen[-1] == "low" and e.session_id == sid
     first = e.model
     other = next(c["name"] for c in cfg["llm"]["choices"] if c["name"] != first and "regular" in c["modes"])
     e.set_model(other)
-    assert e.effort == "medium"                    # each model keeps its own level
+    assert e.effort == start                       # each model keeps its own level
     e.set_effort("high")
     e.set_model(first)
     assert e.effort == "low" and seen[-1] == "low"
@@ -627,7 +628,9 @@ def test_warm_llm_prefills_real_prompt(cfg):
     url, body = post.calls[-1]
     assert url == cfg["llm"]["base_url"].rstrip("/") + "/chat/completions"
     assert body["messages"][0] == {"role": "system", "content": "SYS"} and body["max_tokens"] == 1
-    assert len(body["messages"][-1]["content"].split()) == cfg["llm"].get("prefill_filler_words", 1000)
+    want = next((c.get("prefill_filler_words") for c in cfg["llm"]["choices"]
+                 if c["name"] == e.model and "prefill_filler_words" in c), cfg["llm"].get("prefill_filler_words", 1000))
+    assert len(body["messages"][-1]["content"].split()) == (want or 1)   # 0 -> "hi"
     assert body["tools"] == A.schemas and body["model"] == e.model
     for k, v in (cfg["llm"].get("extra_body") or {}).items():
         assert body[k] == v
@@ -651,3 +654,42 @@ def test_keep_warm_refresh_does_not_prefill(cfg, monkeypatch):
         time.sleep(0.01)
     e.stop_keep_warm()
     assert calls[0] is True and all(p is False for p in calls[1:3])
+
+
+def test_warm_events(cfg):
+    seen = []
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post())
+    e.on_warm = seen.append
+    e.warm_llm(wait=True, prefill=False)          # refresh: no status flash
+    assert seen == [] and e.warm_state == "cold"
+    e.warm_llm(wait=True, unload="other")         # load (with unload): reported
+    assert seen == ["warming", "ready"] and e.warm_state == "ready"
+    e2 = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post(fail=True))
+    e2.on_warm = seen.append
+    e2.warm_llm(wait=True, unload="x")
+    assert seen[-2:] == ["warming", "failed"]
+
+
+def test_engine_compacts_long_chat_after_reply(cfg):
+    done = threading.Event()
+    e = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post())
+
+    class A:
+        def __init__(self):
+            self.calls = []
+
+        def history_chars(self):
+            return 10_000
+
+        def compact(self, limit, keep):
+            self.calls.append((limit, keep))
+            done.set()
+            return True
+    e.session.agent = A()
+    e._compact_later(e.session)
+    assert done.wait(2) and e.session.agent.calls == [(cfg["agent"]["compact"]["max_history_chars"],
+                                                        cfg["agent"]["compact"]["keep_turns"])]
+    assert e._compact_idle.wait(2)
+    e.cfg["agent"]["compact"]["enabled"] = False
+    e._compact_later(e.session)
+    assert len(e.session.agent.calls) == 1

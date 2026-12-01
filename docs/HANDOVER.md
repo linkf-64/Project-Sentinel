@@ -180,6 +180,33 @@ thinking: all three models gave 0 reasoning characters. The gain comes from shor
 answers (mostly Qwen). The fine-tuned models already answer briefly, so their change
 is within run-to-run noise. Tests: `tests/agent/test_agent_loop.py` (quick answers section).
 
+### Optimisations batch (2026-11-29): R1, R5, S2, S4, S6, Q1, Q4, Q7; S9 checked only
+
+| Item | What | Where | Measured / note |
+|---|---|---|---|
+| R1 | Status shows "Model: warming up..." / "Model: ready" | `Engine.on_warm`, `warm_state`; `MainWindow.on_warm` | the 15-min refresh does not flash the status |
+| R5 | Latency test vs the real models, appends `logs/latency_history.csv` | `tests/integration/test_latency.py`; run `uv run pytest -m latency -s` | not in the normal run (marker `latency`); warns when an app window is open (its warm-up can load another model) |
+| S2 | Low effort sends a fixed smaller tool set | `agent.effort.levels.low.tools` | prompt 979 -> 646 tokens (regular), 1,793 -> 1,148 (kali). Per-question tool lists were NOT done: tool descriptions are in the cached prompt, so they would miss the cache every time. Reply times about the same |
+| S2+ | Prefill placeholder per model | `llm.choices[].prefill_filler_words` (0 for sentinel models) | sentinel-ft prompt warm-up ~10 s -> ~2 s; qwen keeps 1000 |
+| S4 | VM set to 3 GB (was 4 GB); leaving Kali mode asks to shut the VM down if Sentinel booted it | libvirt config (backup `data/vm/kali-linux-before-3G.xml`); `kali_box.started_here/shutdown_vm`; `tools.kali.vm.shutdown_on_leave` (ask/always/never) | 3 GB applies at the next VM start |
+| S6 | Long FIRST sentence is spoken from its first clause boundary (>= 40 chars) | `voice/text_clean.py` `FIRST_CLAUSE_MIN` | Kokoro 1.76 s -> 1.29 s for the example; later sentences unchanged |
+| Q4 | Digests for `free`, `df`, `ip`, `ss` before the raw output (plain single commands only) | `tools/digest.py`, `HostShell`, `KaliShell` | fixes the misreads seen in SkillOpt (used vs available RAM, Docker bridge as the laptop IP) |
+| Q1 | Effort "Auto" (default): rule-based classify -> low/medium/high per question; per-request settings only (thinking, max_tokens, tool rounds, a note added to this question in requests, never stored) | `agent/effort.py` `classify`, `turn_profile`; `Agent.set_turn`; `OpenAICompatLLM.set_turn`; `Session.turn` | heretic: hello low 2.2 s, smb low 2.7 s, reverse shell medium 5.0 s, probability high 19.2 s and correct. Prompt cache holds (first word 1.3-2.0 s) |
+| Q7 | Long chats: after a reply, older turns become a summary (system prompt stays first; cache holds), then the prompt is warmed | `Agent.compact`, `Engine._compact_later`; `agent.compact` | Earlier summary is kept word for word (a re-summary lost the target IP and client name in a test). Next question first word 1.5-1.7 s after a compaction |
+
+S9 (llama-server directly, NOT done): possible. Ollama 0.40.17 already runs `/usr/lib/ollama/llama-server`
+(`-c 4096 -np 1 --cache-type-k/v q8_0 --flash-attn on -ngl 99 --context-shift`). That binary has
+`--spec-type` (draft-simple, draft-mtp, ngram-*), `--spec-draft-model`, `--slot-save-path`, `--cache-reuse`,
+`--reasoning-budget`. MTP: sentinel-ft-heretic metadata has `qwen35.nextn_predict_layers` but no MTP
+tensors (32 of 33 blocks); qwen3.5:9b has none, so draft-mtp needs a re-export with MTP weights.
+Gains to expect: saved prompt cache across restarts (no ~10 s prefill after a restart), a thinking token
+budget for High, maybe faster writing with a draft model (uncertain on the iGPU with a hybrid model: it
+needs checkpoints to roll back; measure first). Costs: Sentinel must start/stop one llama-server per model
+(Ollama does that now), and the chat template comes from the GGUF (check it matches the training format).
+
+Known limit: High effort allows 6,000 tokens, but the sentinel models run with a 4,096-token context;
+very long thinking triggers Ollama's context shift.
+
 ### Effort levels (2026-11-28)
 
 Low / Medium / High drop-down next to the model (each model keeps its own level for the app run;
@@ -449,3 +476,47 @@ virsh -c qemu:///system snapshot-revert kali-linux pre-sentinel
 
 Tests in `tests/tools/` and `tests/integration/` pin `tools.kali.backend` to
 `docker`. The VM tests use a fake virsh and a fake SSH.
+
+## Plugin tools (tools/plugins.py)
+
+- Drop-in tools in `plugins/` (not sub-folders): `*.yaml` command plugins (no shell, one argv item per parameter; `actions:` = several commands in one tool with an `action` enum) or `*.py` BaseTool subclasses (`tools.plugins.allow_python`).
+- All plugins go through `BaseTool.run` (scope, confirmations, audit). Per-action `risk` is set in `plan()`. Bad files are skipped; `main.py --list-tools [--mode kali]` shows tools and errors.
+- Plugins follow their own `modes:` list, not `agent.modes.<mode>.tools`. Fixed Low effort drops plugins unless `low_effort: true` (convert has it).
+- `host_shell` errors name the host plugin that does the same program (`HostShell.hints`, set by the registry).
+- Shipped: convert, cve_info (all modes), system_info (regular), osint + recon (kali). See plugins/README.md.
+- Context: kali-mode prompt is now about 2,800 of 4,096 tokens (was 2,273). Raising num_ctx to 8192 is the clean fix if long Kali chats lose context; not done (model parameter, user decision).
+- Live check (heretic, qwen): cve_info, convert identify_hash/cidr, system_info service/processes chosen correctly. Simple base64/hex decodes are often done without the tool (right in the tests). Kali plugins not live-tested (VM off).
+
+---
+
+## 10. Update 2026-12-01: Sentinel can change files and make its own tools
+
+### File tools (`tools/files.py`, `config.yaml` `tools.files`)
+
+| Item | Value |
+|---|---|
+| Read | The whole project folder (`read_dirs: ["."]`) |
+| Write without asking | `data/notes`, `reports` |
+| Write with "confirm" | The rest of the project (`confirm_write_dirs: ["."]`) |
+| New tool | `edit_file`: replaces exact text that matches once |
+| Always blocked | `.git`, `.venv`, `.env*`, `docker/searxng/.env`, `data/vm`, `models`, everything outside the project |
+
+`Plan.confirm` in `tools/base.py` is a new generic "ask before running" step. The confirm text
+shows the path and the first 12 lines (the full file for plugin files).
+
+### Tools that Sentinel makes itself
+
+1. The model writes a plugin in `plugins/` with `write_file`. The confirm dialog shows the full
+   file. A Python plugin shows a warning (full user rights, outside the Kali sandbox).
+2. It calls the new tool `reload_tools` (`tools/reload.py`). `Session.reload_tools()` in
+   `main.py` rebuilds the tools; `Agent.set_tools()` in `agent/loop.py` swaps them and keeps
+   tools that the app switched off. The chat and its history stay.
+3. Plugin errors go back to the model with a correct YAML example, so it can fix the file.
+
+Live test with sentinel-ft-heretic: it wrote `disk_usage.yaml`, fixed a YAML error with
+`edit_file`, and ran the new tool on `/home` after a reload. Note: the effort setting
+`tool_rounds: 3` can stop the model before the reload; a second message ("load it and use
+it") finishes the job.
+
+Tests: `tests/tools/test_reload_tools.py`, `test_project_writes_need_confirm` in
+`tests/tools/test_tools.py`. 470 tests pass.

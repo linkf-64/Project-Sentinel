@@ -63,13 +63,34 @@ class Session:
         self.history = history
         self.sid = session_id or history.new_session()
         prior = history.load(self.sid) if session_id else []
-        tools = select_tools(cfg, registry.build_tools(cfg, confirmer) + [SearchNotesTool(cfg=cfg)])
-        self.agent = Agent(OpenAICompatLLM(cfg), tools, cfg, history=prior)
+        self.confirmer = confirmer
+        self.agent = Agent(OpenAICompatLLM(cfg), self._build_tools(), cfg, history=prior)
         self.cancel = threading.Event()
+
+    def _build_tools(self) -> list:
+        from tools.reload import ReloadTools
+        return select_tools(self.cfg, registry.build_tools(self.cfg, self.confirmer)
+                            + [SearchNotesTool(cfg=self.cfg), ReloadTools(self.reload_tools)])
+
+    def reload_tools(self) -> tuple[list[str], list[str], list[str]]:
+        """Rebuild the tools (new plugins). Returns (added, removed, plugin errors)."""
+        from tools.plugins import plugin_errors
+        before = set(getattr(self.agent, "_gui_all_tools", (self.agent.tools,))[0])
+        tools = self._build_tools()
+        self.agent.set_tools(tools)
+        after = {t.name for t in tools}
+        return sorted(after - before), sorted(before - after), list(plugin_errors())
+
+    last_level: str | None = None  # auto effort: the level picked for the last question
 
     def turn(self, text: str, on_text: Callable[[str], None]) -> str:
         self.cancel.clear()
         start = len(self.agent.messages)
+        auto = self.cfg["agent"].get("effort_level") == "auto"
+        if auto:
+            from agent.effort import classify, turn_profile
+            self.last_level = classify(text)
+            self.agent.set_turn(turn_profile(self.cfg, self.last_level))
         try:
             return self.agent.run(text, on_text, self.cancel)
         except Exception as e:  # LLM server down, timeout, bad response: report, keep the session alive
@@ -78,6 +99,8 @@ class Session:
             console.print(f"\n[red]{type(e).__name__}: {e}[/red]")
             return msg
         finally:
+            if auto:
+                self.agent.set_turn(None)
             for m in self.agent.messages[start:]:
                 self.history.append(self.sid, m)
 
@@ -143,6 +166,18 @@ def run_voice(cfg: dict, session_id: str | None) -> None:
     run_voice_loop(cfg, session_id, Session, console)
 
 
+def list_tools(cfg: dict) -> None:
+    from tools.plugins import plugin_errors
+    tools = select_tools(cfg, registry.build_tools(cfg, None) + [SearchNotesTool(cfg=cfg)])
+    console.print(f"Tools in {cfg['agent'].get('mode')} mode:")
+    for t in tools:
+        fn = t.schema.get("function", t.schema)
+        tag = " [plugin]" if getattr(t, "plugin", False) else ""
+        console.print(f"  {t.name}{tag} ({t.risk}): {fn.get('description', '')}", markup=False)
+    for e in plugin_errors():
+        console.print(f"  Plugin skipped: {e}", markup=False)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Sentinel local security assistant")
     mode = ap.add_mutually_exclusive_group()
@@ -151,9 +186,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--speak", action="store_true", help="with --text: speak replies")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=MODES, help="override agent.mode (regular | kali)")
-    ap.add_argument("--effort", choices=["low", "medium", "high"], help="effort level (default: agent.effort.default)")
+    ap.add_argument("--effort", choices=["auto", "low", "medium", "high"], help="effort level (default: agent.effort.default)")
     ap.add_argument("--session", help="resume a session id")
     ap.add_argument("--config", help="path to config.yaml")
+    ap.add_argument("--list-tools", action="store_true", help="print the tools of the mode (with plugins) and exit")
     a = ap.parse_args(argv)
 
     cfg = load_config(a.config)
@@ -163,6 +199,9 @@ def main(argv: list[str] | None = None) -> None:
         cfg["agent"]["mode"] = a.mode
     from agent.effort import apply_effort
     cfg = apply_effort(cfg, a.effort)
+    if a.list_tools:
+        list_tools(cfg)
+        return
     if a.voice:
         run_voice(cfg, a.session)
     else:

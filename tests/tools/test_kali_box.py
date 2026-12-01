@@ -260,3 +260,33 @@ def test_local_backend_ensure_kali_starts_nothing(cfg, monkeypatch):
     ok, msg = kali_box.ensure_kali(cfg)
     assert ok and "directly" in msg and "no lab address" not in msg
     assert all(c[0] == "ip" for c in calls)   # no docker, no virsh
+
+
+# ---- S4: remember who booted the VM; shut it down to free RAM
+def test_started_here_only_after_our_boot(vmcfg, monkeypatch):
+    kali_box._STARTED_HERE.clear()
+    d = FakeVM(state="running", running={"sentinel-juice", "sentinel-dvwa", "sentinel-msf2"})
+    monkeypatch.setattr(kali_box, "_run", d)
+    monkeypatch.setattr(kali_box.time, "sleep", lambda s: None)
+    kali_box.ensure_kali(vmcfg)
+    assert not kali_box.started_here(vmcfg)          # it already ran: not ours to shut down
+    d2 = FakeVM(running=set())
+    monkeypatch.setattr(kali_box, "_run", d2)
+    kali_box.ensure_kali(vmcfg)
+    assert kali_box.started_here(vmcfg)
+
+
+def test_shutdown_vm(vmcfg, monkeypatch):
+    kali_box._STARTED_HERE.add("kali-linux")
+    calls = []
+
+    def run(argv, timeout):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "Domain is being shutdown\n", "")
+    monkeypatch.setattr(kali_box, "_run", run)
+    ok, msg = kali_box.shutdown_vm(vmcfg)
+    assert ok and "shutting down" in msg and calls[-1][-2:] == ["shutdown", "kali-linux"]
+    assert not kali_box.started_here(vmcfg)
+    monkeypatch.setattr(kali_box, "_run", lambda argv, timeout: subprocess.CompletedProcess(argv, 1, "", "domain is not running"))
+    ok, msg = kali_box.shutdown_vm(vmcfg)
+    assert not ok and "not running" in msg

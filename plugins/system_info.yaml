@@ -1,0 +1,13 @@
+name: system_info
+description: "This computer: is a service running (service), what uses the RAM/CPU (processes), system errors, folder size."
+run_on: host
+risk: read
+timeout_s: 20
+actions:
+  errors: {description: "last 25 system log errors of this boot", command: ["journalctl", "-p", "err", "-b", "--no-pager", "-n", "25", "-o", "short"], max_lines: 25}
+  service: {description: "systemd service status (needs name)", command: ["systemctl", "status", "--no-pager", "-n", "10", "{name}"]}
+  processes: {description: "top processes by memory", command: ["ps", "-eo", "pid,%mem,%cpu,rss,comm", "--sort=-%mem"], max_lines: 16}
+  folder_size: {description: "size of a folder (needs name = path)", command: ["du", "-sh", "{name}"], timeout_s: 60}
+params:
+  name: {description: "Service name or folder path.", pattern: "[A-Za-z0-9@._/~-]+"}
+modes: [regular]

@@ -58,11 +58,20 @@ def with_skills(system_prompt: str, cfg: dict[str, Any]) -> str:
 
 
 def select_tools(cfg: dict[str, Any], tools: list) -> list:
-    """Keep only the tools that the current mode allows ("all" or missing = every tool)."""
+    """Keep only the tools that the current mode allows ("all" or missing = every tool).
+    Plugin tools follow their own `modes` list (default: every mode), not the mode's tool list.
+    At the fixed Low effort level only plugins with low_effort: true stay (short prompt)."""
     allowed = mode_cfg(cfg).get("tools", "all")
-    if allowed == "all":
-        return list(tools)
-    return [t for t in tools if t.name in set(allowed)]
+    mode = (cfg.get("agent") or {}).get("mode") or ""
+
+    def ok(t) -> bool:
+        if getattr(t, "plugin", False):
+            if (cfg.get("agent") or {}).get("effort_level") == "low" and not getattr(t, "low_effort", False):
+                return False
+            modes = getattr(t, "modes", None)
+            return not modes or mode in modes
+        return allowed == "all" or t.name in set(allowed)
+    return [t for t in tools if ok(t)]
 
 
 def tool_block(tool_schemas: list[dict]) -> str:

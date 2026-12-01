@@ -230,6 +230,7 @@ class OpenAICompatLLM:
         # "quick answers" skill: limit hidden thinking (0/None = no limit)
         self.think_budget = int(quick.get("max_think_chars") or 0) if quick.get("enabled") else 0
         self.think_restarts = 0  # how many replies restarted because of too much thinking
+        self._turn: dict[str, Any] = {}
         key = c.get("api_key", "local")
         if c.get("api_key_env"):
             key = os.environ.get(c["api_key_env"], key)
@@ -240,23 +241,34 @@ class OpenAICompatLLM:
                             timeout=c.get("timeout_s", 120), max_retries=0)
         self.client = client
 
+    def set_turn(self, profile: dict[str, Any] | None) -> None:
+        """Per-question overrides (auto effort): think (bool), max_tokens, max_think_chars."""
+        self._turn = dict(profile or {})
+
     def _kwargs(self, messages, tools, stream, extra_body=None):
         kw: dict[str, Any] = dict(model=self.model, messages=messages, stream=stream,
-                                  temperature=self.temperature, max_tokens=self.max_tokens)
+                                  temperature=self.temperature,
+                                  max_tokens=int(self._turn.get("max_tokens") or self.max_tokens))
         if tools and self.mode != "json_fallback":
             kw["tools"] = tools
         body = extra_body if extra_body is not None else self.extra_body
+        if extra_body is None and "think" in self._turn:
+            body = {k: v for k, v in (body or {}).items() if k not in ("think", "reasoning_effort")}
+            body.update(NO_THINK_BODY if not self._turn["think"] else {"think": True, "reasoning_effort": "high"})
         if body:
             kw["extra_body"] = body
         return kw
 
     def chat(self, messages: list[dict], tools: list[dict] | None,
              stream: bool = True) -> Iterator[dict]:
-        if not self.think_budget:
+        budget = int(self._turn.get("max_think_chars", self.think_budget) or 0)
+        if self._turn.get("think"):
+            budget = 0  # thinking was asked for: no guard
+        if not budget:
             yield from self._chat_once(messages, tools, stream)
             return
         try:
-            yield from self._chat_once(messages, tools, stream, budget=self.think_budget)
+            yield from self._chat_once(messages, tools, stream, budget=budget)
         except ThinkOverflow:
             # The model started to overthink before it said anything: restart once with thinking forced off.
             self.think_restarts += 1

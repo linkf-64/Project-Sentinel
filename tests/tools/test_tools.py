@@ -137,6 +137,44 @@ def test_files(env):
     assert env.mk(ListDir).run(path=str(root / "data")).ok
 
 
+def _proj_env(env):
+    root = env.tmp / "proj"
+    for d in ("data/notes", "reports", "tools", ".git", "models"):
+        (root / d).mkdir(parents=True)
+    (root / "tools" / "x.py").write_text("A = 1\nB = 2\n")
+    (root / ".env").write_text("SECRET=1")
+    env.cfg["tools"]["files"] = {"read_dirs": [str(root)], "write_dirs": [str(root / "data/notes"), str(root / "reports")],
+                                 "confirm_write_dirs": [str(root)], "deny": [str(root / ".git"), str(root / "models")]}
+    return root
+
+
+def test_project_writes_need_confirm(env):
+    from tools.files import EditFile
+    root = _proj_env(env)
+    # free folder: no question
+    assert env.mk(WriteFile).run(path=str(root / "data/notes/n.md"), content="hi").ok and not env.confirmer.prompts
+    # elsewhere in the project: asks, and a "no" blocks it
+    r = env.mk(WriteFile).run(path=str(root / "tools/new_tool.py"), content="print(1)\n")
+    assert r.blocked and not (root / "tools/new_tool.py").exists()
+    assert "create a file" in env.confirmer.prompts[-1] and "print(1)" in env.confirmer.prompts[-1]
+    env.confirmer.answer = True
+    assert env.mk(WriteFile).run(path=str(root / "tools/new_tool.py"), content="print(1)\n").ok
+    assert (root / "tools/new_tool.py").read_text() == "print(1)\n"
+    # edit_file: exact single match, confirmed
+    assert env.mk(EditFile).run(path=str(root / "tools/x.py"), old_text="B = 2", new_text="B = 3").ok
+    assert (root / "tools/x.py").read_text() == "A = 1\nB = 3\n"
+    assert "Replace" in env.confirmer.prompts[-1]
+    assert "matches 0 times" in env.mk(EditFile).run(path=str(root / "tools/x.py"), old_text="zzz", new_text="y").output
+    # protected paths and paths outside the project never work, even with "yes"
+    for bad in (root / ".git/config", root / ".env", root / "models/m.bin", env.tmp / "outside.txt", Path("/etc/x")):
+        r = env.mk(WriteFile).run(path=str(bad), content="x")
+        assert not r.ok and (not bad.exists() or bad.read_text() != "x"), bad
+    assert (root / ".env").read_text() == "SECRET=1"
+    assert not env.mk(ReadFile).run(path=str(root / ".env")).ok
+    assert env.mk(ReadFile).run(path=str(root / "tools/x.py")).ok
+    assert any(l["tool"] == "edit_file" and l["confirmed"] is True for l in env.audit_lines())
+
+
 # ---- nmap
 def test_nmap_parse():
     xml = (Path(__file__).parent / "nmap_fixture.xml").read_text()
@@ -333,3 +371,16 @@ def test_failures_are_not_no_results(env):
             assert not r.ok, cls
     env.stdout, env.rc = '{"results": []}', 0
     assert not env.mk(Ffuf).run(target="http://172.30.0.11").ok  # garbage on stdout, not NDJSON
+
+
+def test_write_makes_missing_folders(env):
+    root = _proj_env(env)
+    # list_dir on a missing folder says that write_file can make it
+    r = env.mk(ListDir).run(path=str(root / "data/plugins"))
+    assert not r.ok and "write_file creates missing folders" in r.output
+    # a confirmed write into a new nested folder lands at that exact path
+    env.confirmer.answer = True
+    target = root / "data/plugins/sub/tools.py"
+    assert env.mk(WriteFile).run(path=str(target), content="X = 1\n").ok
+    assert target.read_text() == "X = 1\n"
+    assert "Missing parent folders are created" in str(WriteFile.schema)

@@ -23,6 +23,8 @@ _LAST_WORD_RE = re.compile(r"([A-Za-z][A-Za-z.]*)\.$")
 
 SOFT_LIMIT = 200   # flush at a clause boundary once pending text is this long
 HARD_LIMIT = 400   # flush at a space if no clause boundary shows up
+FIRST_CLAUSE_MIN = 40  # first piece of a reply only: speak a clause early once it is this long,
+                       # so a long first sentence does not hold back the first sound (0 = off)
 
 
 def clean_for_speech(text: str) -> str:
@@ -65,9 +67,12 @@ def clean_for_speech(text: str) -> str:
 
 
 class SentenceSplitter:
-    def __init__(self, soft_limit: int = SOFT_LIMIT, hard_limit: int = HARD_LIMIT):
+    def __init__(self, soft_limit: int = SOFT_LIMIT, hard_limit: int = HARD_LIMIT,
+                 first_clause_min: int = FIRST_CLAUSE_MIN):
         self.soft_limit = soft_limit
         self.hard_limit = hard_limit
+        self.first_clause_min = first_clause_min
+        self._emitted = False
         self._buf = ""
         self._in_fence = False
         self._notice_said = False
@@ -90,6 +95,7 @@ class SentenceSplitter:
         c = clean_for_speech(raw)
         if c:
             out.append(c)
+            self._emitted = True
 
     def _drain(self, final: bool) -> list[str]:
         out: list[str] = []
@@ -156,6 +162,15 @@ class SentenceSplitter:
             self._emit(cand, out)
             start = pos = end
         pending = buf[start:]
+        # first piece of the reply only (when necessary): a long first sentence is spoken from its
+        # first clause boundary after first_clause_min characters, so the first sound comes sooner
+        if not self._emitted and self.first_clause_min and len(pending) > self.first_clause_min:
+            for cm in _CLAUSE_RE.finditer(pending):
+                if cm.end() >= self.first_clause_min and pending[cm.end():].strip():
+                    self._emit(pending[:cm.end()], out)
+                    pending = pending[cm.end():]
+                    start = len(buf) - len(pending)
+                    break
         # long run without terminal punctuation: flush at a clause boundary
         while len(pending) >= self.soft_limit:
             cut = None

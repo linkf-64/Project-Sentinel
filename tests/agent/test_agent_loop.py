@@ -484,3 +484,95 @@ def test_per_model_skill_file(tmp_path):
     assert skill_file(c) == str(base)
     c["llm"]["model"] = "sentinel-ft-heretic"   # no entry: shared skill
     assert with_skills("SYS", c) == "SYS\n\nBASE"
+
+
+# ---------------------------------------------------------------- per-question profile (auto effort)
+def test_turn_note_only_in_request_and_tool_rounds():
+    script = [[call("1", id="a")], [{"content": "Done."}]]
+    llm = FakeLLM(script)
+    tool = EchoTool()
+    a = Agent(llm, [tool], cfg(), system_prompt="SYS")
+    a.set_turn({"note": "(Answer in one short sentence.)", "tool_rounds": 1})
+    assert a.run("go", lambda _: None) == "Done."
+    sent = llm.calls[0][0]
+    assert sent[-1] == {"role": "user", "content": "go\n\n(Answer in one short sentence.)"}
+    assert a.messages[0] == {"role": "user", "content": "go"}           # stored without the note
+    assert llm.calls[1][1] is None                                       # tool budget of 1 used up
+    a.set_turn(None)
+    assert a._payload()[1] == {"role": "user", "content": "go"}
+
+
+def test_client_turn_overrides_think_and_max_tokens():
+    llm, f = llm_with([_chunk("ok")], extra_body={"think": False, "reasoning_effort": "none", "x": 1})
+    llm.set_turn({"think": True, "max_tokens": 6000})
+    collect(llm.chat([], None))
+    assert f.kwargs["extra_body"] == {"x": 1, "think": True, "reasoning_effort": "high"}
+    assert f.kwargs["max_tokens"] == 6000
+    llm.set_turn(None)
+    f._chunks = [_chunk("ok")]
+    collect(llm.chat([], None))
+    assert f.kwargs["extra_body"]["think"] is False and f.kwargs["max_tokens"] == llm.max_tokens
+
+
+# ---------------------------------------------------------------- long chats (agent.compact)
+from agent.loop import SUMMARY_TAG  # noqa: E402
+
+
+def _long_chat(a, turns=4, size=900):
+    for i in range(turns):
+        a.messages += [{"role": "user", "content": f"question {i} " + "x" * size},
+                       {"role": "assistant", "content": f"answer {i} " + "y" * size}]
+
+
+def test_compact_keeps_last_turns_and_summary_first():
+    llm = FakeLLM([[{"content": "User scanned dvwa; port 80 open."}]])
+    a = Agent(llm, [EchoTool()], cfg(), system_prompt="SYS")
+    _long_chat(a)
+    assert a.compact(max_chars=3000, keep_turns=2)
+    assert a.messages[0]["content"].startswith(SUMMARY_TAG) and "port 80 open" in a.messages[0]["content"]
+    assert a.messages[1] == {"role": "assistant", "content": "Noted."}
+    assert [m["content"].split()[0] + m["content"].split()[1] for m in a.messages[2:]] == \
+        ["question2", "answer2", "question3", "answer3"]
+    req = llm.calls[0][0]
+    assert req[0]["role"] == "system" and "question 0" in req[1]["content"] and "question 2" not in req[1]["content"]
+    assert a._payload()[0]["content"] == "SYS"          # system prompt stays first (cache)
+
+
+def test_compact_does_nothing_when_short_or_few_turns_or_empty_summary():
+    a = Agent(FakeLLM([]), [EchoTool()], cfg(), system_prompt="SYS")
+    _long_chat(a, turns=1, size=10)
+    assert not a.compact(max_chars=3000)
+    _long_chat(a, turns=1, size=5000)                    # long, but only 2 questions: keep both
+    assert not a.compact(max_chars=3000, keep_turns=2)
+    b = Agent(FakeLLM([[{"content": "  "}]]), [EchoTool()], cfg(), system_prompt="SYS")
+    _long_chat(b)
+    before = list(b.messages)
+    assert not b.compact(max_chars=3000) and b.messages == before
+
+
+def test_compact_rolls_old_summary_and_keeps_tool_pairs():
+    llm = FakeLLM([[{"content": "S1"}], [{"content": "S2"}]])
+    a = Agent(llm, [EchoTool()], cfg(), system_prompt="SYS")
+    _long_chat(a, turns=3)
+    a.messages += [{"role": "user", "content": "scan it"},
+                   {"role": "assistant", "content": None, "tool_calls": [
+                       {"id": "c1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]},
+                   {"role": "tool", "tool_call_id": "c1", "content": "port 80 open"},
+                   {"role": "assistant", "content": "Port 80 is open."}]
+    assert a.compact(max_chars=1000, keep_turns=1)
+    assert a.messages[2]["content"] == "scan it" and a.messages[4]["role"] == "tool"
+    _long_chat(a, turns=2)
+    assert a.compact(max_chars=1000, keep_turns=1)
+    assert a.messages[0]["content"].endswith("S1\nS2")   # earlier summary kept, new part added
+
+
+def test_compact_keeps_earlier_summary_word_for_word():
+    llm = FakeLLM([[{"content": "Target 10.20.30.40, client Northwind."}], [{"content": "Asked about shells."}]])
+    a = Agent(llm, [EchoTool()], cfg(), system_prompt="SYS")
+    _long_chat(a, turns=3)
+    assert a.compact(max_chars=1000, keep_turns=1)
+    _long_chat(a, turns=2)
+    assert a.compact(max_chars=1000, keep_turns=1)
+    s = a.messages[0]["content"]
+    assert "Target 10.20.30.40, client Northwind." in s and "Asked about shells." in s
+    assert "Northwind" not in llm.calls[1][0][1]["content"]    # the old summary is not re-summarized

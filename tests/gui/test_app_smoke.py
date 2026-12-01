@@ -459,8 +459,9 @@ def test_tool_line_is_wide_enough(app, win):
 
 def test_effort_box_per_model(app, win):
     box = win.effort_box
-    assert [box.itemData(i) for i in range(box.count())] == ["low", "medium", "high"]
-    assert box.currentData() == win.engine.effort == "medium"
+    assert [box.itemData(i) for i in range(box.count())] == ["auto", "low", "medium", "high"]
+    start = win.engine.cfg["agent"]["effort"]["default"]
+    assert box.currentData() == win.engine.effort == start
     box.setCurrentIndex(box.findData("high"))
     win.change_effort(box.currentIndex())
     assert win.engine.effort == "high" and "Effort: High" in win.lbl_model.text()
@@ -469,10 +470,44 @@ def test_effort_box_per_model(app, win):
              if win.model_box.model().item(i).isEnabled() and win.model_box.itemData(i) != first)
     win.model_box.setCurrentIndex(i)
     win.change_model(i)
-    assert box.currentData() == "medium"           # other model: its own level
+    assert box.currentData() == start              # other model: its own level
     win.model_box.setCurrentIndex(win.model_box.findData(first))
     win.change_model(win.model_box.currentIndex())
     assert box.currentData() == "high"
     win.set_busy(True)
     assert not box.isEnabled()
     win.set_busy(False)
+
+
+def test_warm_status_label(app, win):
+    win.on_warm("warming")
+    win.engine.warm_state = "warming"
+    win.update_status()
+    assert "warming up" in win.lbl_ollama.text()
+    win.engine.warm_state = "ready"
+    win.on_warm("ready")
+    assert win.lbl_ollama.text() == "Model: ready"
+
+
+def test_leaving_kali_offers_vm_shutdown(app, win, monkeypatch):
+    import gui.app as gapp
+    monkeypatch.setattr(win.engine, "ensure_kali", lambda status, done: done(True, "fake"))
+    asked, shut = [], []
+    monkeypatch.setattr(win.engine, "vm_started_by_app", lambda: True)
+    monkeypatch.setattr(win.engine, "shutdown_vm", lambda done: shut.append(1) or done(True, "VM is shutting down."))
+    monkeypatch.setattr(gapp.QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(1) or gapp.QMessageBox.Yes))
+    for mode in ("kali", "regular"):
+        win.mode_box.setCurrentIndex(win.mode_box.findData(mode))
+        win.mode_box.activated.emit(win.mode_box.currentIndex())
+    assert asked == [1] and shut == [1]
+    win.engine.cfg["tools"]["kali"].setdefault("vm", {})["shutdown_on_leave"] = "never"
+    for mode in ("kali", "regular"):
+        win.mode_box.setCurrentIndex(win.mode_box.findData(mode))
+        win.mode_box.activated.emit(win.mode_box.currentIndex())
+    assert asked == [1] and shut == [1]
+    monkeypatch.setattr(win.engine, "vm_started_by_app", lambda: False)   # not ours: never asks
+    win.engine.cfg["tools"]["kali"]["vm"]["shutdown_on_leave"] = "ask"
+    for mode in ("kali", "regular"):
+        win.mode_box.setCurrentIndex(win.mode_box.findData(mode))
+        win.mode_box.activated.emit(win.mode_box.currentIndex())
+    assert asked == [1]

@@ -51,10 +51,10 @@ def test_session_tool_sets_per_mode(cfg, monkeypatch):
     names = {}
     for m in MODES:
         s = main.Session(with_mode(cfg, m), SimpleNamespace(confirm=lambda p: False), History(cfg=cfg), None)
-        names[m] = {t.name for t in s.agent.tools.values()} if isinstance(s.agent.tools, dict) else \
-            {t.name for t in s.agent.tools}
+        tools = s.agent.tools.values() if isinstance(s.agent.tools, dict) else s.agent.tools
+        names[m] = {t.name for t in tools if not getattr(t, "plugin", False)}  # built-in tools only
     assert not (names["regular"] & NETWORK_TOOLS)
-    assert names["regular"] == {"host_shell", "read_file", "write_file", "list_dir", "search_notes",
+    assert names["regular"] == {"host_shell", "read_file", "write_file", "edit_file", "list_dir", "search_notes", "reload_tools",
                                 "web_search", "fetch_page"}
     assert {"web_search", "fetch_page"} <= names["kali"]
     assert NETWORK_TOOLS <= names["kali"]

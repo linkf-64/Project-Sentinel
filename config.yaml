@@ -18,8 +18,8 @@ llm:
   tool_calling: "auto"                    # auto | native | json_fallback
   choices:                                # the app's model drop-down; modes = where the model may be used
     - {label: "Qwen 3.5 9B", name: "qwen3.5:9b", modes: [regular], description: "Stock Qwen 3.5. A quick general assistant."}
-    - {label: "Sentinel", name: "sentinel-ft", modes: [regular], description: "Your fine-tune, trained on your writeups and notes."}
-    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali], description: "Your fine-tune with refusals removed. Works in Kali mode."}
+    - {label: "Sentinel", name: "sentinel-ft", modes: [regular], description: "Your fine-tune, trained on your writeups and notes.", prefill_filler_words: 0}   # its template keeps a usable restore point
+    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali], description: "Your fine-tune with refusals removed. Works in Kali mode.", prefill_filler_words: 0}
 
 agent:
   max_steps: 8
@@ -32,7 +32,7 @@ agent:
     tool_rounds: 3                        # after this many tool rounds the model must answer (no more tools); 0 = no limit
     max_think_chars: 400                  # hidden <think>/reasoning text allowed before the reply restarts with thinking off
   effort:                                 # Low / Medium / High in the app (per model); CLI: --effort
-    default: "medium"
+    default: "auto"                       # auto = Low/Medium/High per question (agent/effort.py classify)
     levels:
       low:                                # fastest: tiny skill, no thinking, short replies, one tool round
         skill_file: "agent/skills/effort_low.txt"
@@ -40,6 +40,9 @@ agent:
         max_steps: 3
         max_tokens: 300
         think: false
+        tools:                            # small fixed tool set (shorter prompt); medium/high have all tools
+          regular: ["host_shell", "search_notes", "web_search"]
+          kali: ["kali_shell", "nmap_scan", "searchsploit", "search_notes", "web_search"]
       medium: {}                          # normal settings (quick-answers skill, per-model skills)
       high:                               # slower, deeper: the model thinks first, more tool rounds, long replies
         skill_file: "agent/skills/effort_high.txt"
@@ -48,6 +51,10 @@ agent:
         max_tokens: 6000                  # thinking tokens count too
         think: true
         max_think_chars: 0                # no thinking guard
+  compact:                                # long chats: summarize older turns in the background after a reply
+    enabled: true
+    max_history_chars: 6000               # history longer than this (about 1,500 tokens) is compacted
+    keep_turns: 2                         # the last questions (with answers and tool calls) stay word for word
   max_tool_output_chars: 6000             # truncation before feeding back to the model
   system_prompt_file: "agent/system_prompt.txt"   # used when `mode` is not in `modes`
   mode: "regular"                         # regular | kali  (the desktop app can switch; CLI: --mode)
@@ -57,7 +64,8 @@ agent:
       tools: "all"
     regular:                              # general assistant: no Kali, no network tools
       system_prompt_file: "agent/system_prompt_regular.txt"
-      tools: ["host_shell", "read_file", "write_file", "list_dir", "search_notes", "web_search", "fetch_page"]
+      tools: ["host_shell", "read_file", "write_file", "edit_file", "list_dir", "search_notes", "web_search",
+              "fetch_page", "reload_tools"]
 
 voice:
   input_device: null                      # null = system default
@@ -98,8 +106,10 @@ tools:
     host_allowlist: ["ls", "cat", "pwd", "whoami", "ip", "ss", "uname", "df", "free", "date", "grep", "head", "tail", "wc", "file"]
     timeout_s: 300
   files:
-    read_dirs: ["./data", "./logs", "./reports"]
-    write_dirs: ["./data/notes", "./reports"]
+    read_dirs: ["."]                      # the whole Sentinel project folder
+    write_dirs: ["./data/notes", "./reports"]   # free writes (no confirmation)
+    confirm_write_dirs: ["."]             # writes anywhere else in the project ask you to type 'confirm'
+    deny: [".git", ".venv", ".env", "docker/searxng/.env", "data/vm", "models"]   # never read or written
   kali:
     container: "sentinel-kali"
     network: "sentinel-lab"
@@ -115,7 +125,13 @@ tools:
       host: "auto"                        # auto = the VM's NAT DHCP lease; or a fixed IP / hostname
       lab_ip: "172.30.0.6"                # the VM's second NIC on the lab bridge br-sentinel
       open_console: true                  # Kali mode opens the VM window in Virtual Machine Manager
+      shutdown_on_leave: "ask"            # leaving Kali mode, if Sentinel booted the VM: ask | always | never (frees ~3 GB RAM)
   scope_file: "scope.yaml"
+  plugins:                                # drop-in tools: plugins/*.yaml (command, no code) or plugins/*.py (BaseTool)
+    enabled: true
+    dir: "plugins"                        # sub-folders are not loaded (plugins/examples holds samples)
+    allow_python: true                    # .py plugins run with full rights: your own code only
+    disabled: []                          # tool names to skip
   internet:                               # read-only web_search + fetch_page (public sites only, audited)
     enabled: true
     engine: "searxng"                     # searxng (local, docker/searxng) | duckduckgo (direct; often bot-blocked)

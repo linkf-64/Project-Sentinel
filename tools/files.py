@@ -19,6 +19,22 @@ def _contained(path: Path, roots: list[Path]) -> bool:
     return False
 
 
+PREVIEW_LINES = 12
+
+
+def _denied(path: Path, deny: list[Path]) -> bool:
+    rp = Path(os.path.realpath(path))
+    if any(part == ".git" or part.startswith(".env") for part in rp.parts):
+        return True
+    return _contained(rp, deny)
+
+
+def _preview(text: str, n: int = PREVIEW_LINES) -> str:
+    lines = text.splitlines()
+    more = f"\n  ... ({len(lines) - n} more lines)" if len(lines) > n else ""
+    return "\n".join("  | " + ln[:160] for ln in lines[:n]) + more
+
+
 class _FileTool(BaseTool):
     def _roots(self, key: str) -> list[Path]:
         return [resolve(d) for d in self.cfg["tools"]["files"].get(key, [])]
@@ -28,10 +44,28 @@ class _FileTool(BaseTool):
         if not raw or "\x00" in raw:
             raise ToolError("missing or invalid path")
         p = resolve(raw)
+        if _denied(p, self._roots("deny")):
+            raise ToolError(f"path '{raw}' is protected (git data, virtual env, secrets, VM or model files)")
         roots = [r for k in roots_keys for r in self._roots(k)]
         if not _contained(p, roots):
             raise ToolError(f"path '{raw}' is outside the allowed directories")
         return p
+
+    def _plugin_note(self, p: Path) -> str:
+        """Extra text for the confirm dialog when the file is a plugin (a new tool for Sentinel)."""
+        d = Path(str(((self.cfg["tools"].get("plugins") or {}).get("dir")) or "plugins")).expanduser()
+        d = d if d.is_absolute() else resolve(str(d))
+        if not _contained(p, [d]) or p.suffix not in (".py", ".yaml", ".yml"):
+            return ""
+        if p.suffix == ".py":
+            return ("\n  WARNING: this is a Python plugin. After reload_tools its code runs on your laptop with "
+                    "your full user rights, outside the Kali sandbox. Read all of it.")
+        return "\n  This is a YAML plugin (one fixed command, no shell). It becomes a new tool after reload_tools."
+
+    def _write_path(self, kw) -> tuple[Path, bool]:
+        """(path, needs_confirmation). Free in write_dirs; confirm in confirm_write_dirs; else refused."""
+        p = self._path(kw, ["write_dirs", "confirm_write_dirs"])
+        return p, not _contained(p, self._roots("write_dirs"))
 
     def plan(self, kw):
         return Plan(command=f"{self.name} {kw.get('path', '')}")
@@ -39,7 +73,7 @@ class _FileTool(BaseTool):
 
 class ReadFile(_FileTool):
     name, risk = "read_file", "read"
-    schema = schema("read_file", "Read a text file from the allowed data/log/report directories.",
+    schema = schema("read_file", "Read a text file in the Sentinel project folder (code, config, notes, logs).",
                     {"path": {"type": "string"}}, ["path"])
 
     def execute(self, kw, plan):
@@ -57,29 +91,79 @@ class ReadFile(_FileTool):
 
 class WriteFile(_FileTool):
     name, risk = "write_file", "write"
-    schema = schema("write_file", "Write a text file into the allowed notes/reports directories.",
+    schema = schema("write_file", "Create or overwrite a text file in the Sentinel project folder. Missing parent "
+                    "folders are created automatically, so write to the exact path you need. Files outside "
+                    "data/notes and reports need the user to confirm.",
                     {"path": {"type": "string"}, "content": {"type": "string"},
                      "append": {"type": "boolean"}}, ["path", "content"])
 
+    def plan(self, kw):
+        p, ask = self._write_path(kw)
+        content = str(kw.get("content", ""))
+        how = "append to" if kw.get("append") else ("overwrite" if p.exists() else "create")
+        cmd = f"write_file {p}"
+        note = self._plugin_note(p)
+        lines = 400 if note else PREVIEW_LINES  # a new tool: show all of its code
+        confirm = (f"Sentinel wants to {how} a file:\n  {p}\n  {len(content)} characters:{note}\n"
+                   f"{_preview(content, lines)}" if ask else "")
+        return Plan(command=cmd, confirm=confirm)
+
     def execute(self, kw, plan):
-        p = self._path(kw, ["write_dirs"])
+        p, _ = self._write_path(kw)
         content = str(kw.get("content", ""))
         if p.is_dir():
             raise ToolError("path is a directory")
         p.parent.mkdir(parents=True, exist_ok=True)
-        if not _contained(p, self._roots("write_dirs")):  # re-check after mkdir
-            raise ToolError("path is outside the allowed directories")
+        self._write_path(kw)  # re-check after mkdir (symlinks)
         with p.open("a" if kw.get("append") else "w", encoding="utf-8") as f:
             f.write(content)
         return ToolResult(True, f"wrote {len(content)} chars to {p}", f"Wrote {p.name}.", {"path": str(p)})
 
 
+class EditFile(_FileTool):
+    name, risk = "edit_file", "write"
+    schema = schema("edit_file", "Change part of a text file in the Sentinel project folder: replace old_text "
+                    "(must match exactly once) with new_text. Files outside data/notes and reports need the user "
+                    "to confirm.",
+                    {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}},
+                    ["path", "old_text", "new_text"])
+
+    def _load(self, kw) -> tuple[Path, bool, str, str, str]:
+        p, ask = self._write_path(kw)
+        if not p.is_file():
+            raise ToolError("file not found; use write_file to create it")
+        old, new = str(kw.get("old_text", "")), str(kw.get("new_text", ""))
+        if not old:
+            raise ToolError("old_text is empty")
+        text = p.read_text(encoding="utf-8")
+        n = text.count(old)
+        if n != 1:
+            raise ToolError(f"old_text matches {n} times; it must match exactly once")
+        return p, ask, text, old, new
+
+    def plan(self, kw):
+        p, ask, _, old, new = self._load(kw)
+        note = self._plugin_note(p)
+        n = 400 if note else 8
+        confirm = (f"Sentinel wants to edit:\n  {p}{note}\n  Replace:\n{_preview(old, n)}\n  With:\n{_preview(new, n)}"
+                   if ask else "")
+        return Plan(command=f"edit_file {p}", confirm=confirm)
+
+    def execute(self, kw, plan):
+        p, _, text, old, new = self._load(kw)
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+        return ToolResult(True, f"edited {p} ({len(old)} -> {len(new)} chars)", f"Edited {p.name}.", {"path": str(p)})
+
+
 class ListDir(_FileTool):
     name, risk = "list_dir", "read"
-    schema = schema("list_dir", "List files in an allowed directory.", {"path": {"type": "string"}}, ["path"])
+    schema = schema("list_dir", "List files in a folder of the Sentinel project.", {"path": {"type": "string"}},
+                    ["path"])
 
     def execute(self, kw, plan):
         p = self._path(kw, ["read_dirs", "write_dirs"])
+        if not p.exists():
+            raise ToolError("folder does not exist; write_file creates missing folders when it writes a file there")
         if not p.is_dir():
             raise ToolError("not a directory")
         names = sorted(c.name + ("/" if c.is_dir() else "") for c in p.iterdir())

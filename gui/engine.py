@@ -149,9 +149,13 @@ class Engine:
         self._http_post = http_post
         self._keep_warm = False
         self._efforts: dict[str, str] = {}  # model -> effort level chosen in this app run
+        self._compact_idle = threading.Event()  # cleared while a long chat is being summarized
+        self._compact_idle.set()
         self._warm_stop = threading.Event()
         self.on_state: Callable[[str], None] = lambda s: None
         self.on_tool: Callable[[str, str, dict], None] = lambda phase, name, args: None
+        self.on_warm: Callable[[str], None] = lambda state: None  # "warming" | "ready" | "failed"
+        self.warm_state = "cold"
         self.speak_replies = False
         self.session = None
         self._busy = threading.Event()
@@ -257,6 +261,24 @@ class Engine:
             on_done(ok, msg)
 
         threading.Thread(target=work, daemon=True, name="sentinel-kali-start").start()
+
+    def vm_started_by_app(self) -> bool:
+        """True if this app booted the Kali VM (then it may offer to shut it down when Kali mode ends)."""
+        from tools.kali_box import backend, started_here
+        return backend(self.cfg) == "vm" and started_here(self.cfg)
+
+    def shutdown_vm(self, on_done: Callable[[bool, str], None] = lambda ok, msg: None) -> None:
+        cfg = self.cfg
+
+        def work() -> None:
+            from tools.kali_box import shutdown_vm
+            try:
+                ok, msg = shutdown_vm(cfg)
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"Could not shut down the VM: {type(e).__name__}: {e}"
+            on_done(ok, msg)
+
+        threading.Thread(target=work, daemon=True, name="sentinel-vm-shutdown").start()
 
     def rename_session(self, sid: str, title: str) -> str:
         """Rename a chat. Returns the stored title (trimmed, max 120 characters)."""
@@ -435,6 +457,7 @@ class Engine:
                          daemon=True, name="sentinel-turn").start()
 
     def _run_turn(self, sess, text, on_text, on_done) -> None:
+        self._compact_idle.wait(120)  # a summary of the last turns may still run (usually done by now)
         reply: str | None = None
         tts = self._tts if self.speak_replies else None
         ack, self._ack_next = getattr(self, "_ack_next", False), False
@@ -475,6 +498,31 @@ class Engine:
                 on_done(reply)
             except Exception:  # noqa: BLE001
                 pass
+            if reply is not None:
+                self._compact_later(sess)
+
+    def _compact_later(self, sess) -> None:
+        """Long chat: summarize the older turns in the background, then warm up the new prompt,
+        so the next question stays fast and fits the model's context (agent.compact)."""
+        c = self.cfg["agent"].get("compact") or {}
+        agent = getattr(sess, "agent", None)
+        if not c.get("enabled", True) or not hasattr(agent, "compact"):
+            return
+        limit, keep = int(c.get("max_history_chars", 6000)), int(c.get("keep_turns", 2))
+        if agent.history_chars() <= limit:
+            return
+        self._compact_idle.clear()
+
+        def work() -> None:
+            try:
+                if agent.compact(limit, keep) and self._keep_warm and sess is self.session:
+                    self.warm_llm(wait=True)
+            except Exception:  # noqa: BLE001  (a failed summary keeps the full history)
+                pass
+            finally:
+                self._compact_idle.set()
+
+        threading.Thread(target=work, daemon=True, name="sentinel-compact").start()
 
     def stop(self) -> None:
         """Kill switch: abort generation, running tool, speech and any open confirmation."""
@@ -552,7 +600,11 @@ class Engine:
         # and 1024 tokens back). The placeholder message must be long enough that one of them lands
         # before it; else the next real message (which differs there) cannot reuse the cache. Measured
         # on qwen3.5:9b: "hi" -> 1,028 tokens again (12.3 s); ~1,000 filler words -> 29 tokens (4.4 s).
-        n = int(c["llm"].get("prefill_filler_words", 1000) or 0)
+        n = c["llm"].get("prefill_filler_words", 1000)
+        for ch in c["llm"].get("choices") or []:  # per-model value wins (llm.choices[].prefill_filler_words)
+            if _norm_model(ch.get("name", "")) == _norm_model(c["llm"]["model"]) and "prefill_filler_words" in ch:
+                n = ch["prefill_filler_words"]
+        n = int(n or 0)
         filler = ("ok " * n).strip() or "hi"
         body = {"model": c["llm"]["model"], "messages": [*payload(), {"role": "user", "content": filler}],
                 "max_tokens": 1, "stream": False, "temperature": c["llm"].get("temperature", 0.4)}
@@ -575,6 +627,9 @@ class Engine:
         base = str(self.cfg["llm"]["base_url"]).rstrip("/")
 
         def work() -> None:
+            report = bool(prefill or unload)  # the 15-min refresh does not flash the status
+            if report:
+                self._warm_event("warming")
             try:
                 if unload:
                     post(root + "/api/generate", json={"model": unload, "keep_alive": 0}, timeout=30.0)
@@ -582,12 +637,23 @@ class Engine:
                 if prefill:
                     post(base + "/chat/completions", json=prefill, timeout=300.0)
             except Exception:  # noqa: BLE001  (Ollama down or not Ollama: the first reply just loads it)
-                pass
+                if report:
+                    self._warm_event("failed")
+                return
+            if report:
+                self._warm_event("ready")
 
         if wait:
             work()
         else:
             threading.Thread(target=work, daemon=True, name="sentinel-warm").start()
+
+    def _warm_event(self, state: str) -> None:
+        self.warm_state = state
+        try:
+            self.on_warm(state)
+        except Exception:  # noqa: BLE001
+            pass
 
     def start_keep_warm(self) -> None:
         """Load the model now and refresh it every llm.keep_warm_every_s while the app is open."""

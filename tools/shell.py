@@ -28,7 +28,9 @@ class KaliShell(BaseTool):
         p = self.run_proc(plan)
         out = (p.stdout or p.stderr).strip()
         first = out.splitlines()[0][:150] if out else "no output"
-        r = self.finish(p, f"Done. {first}")
+        from .digest import with_digest
+        d, text = with_digest(str(kw.get("command", "")), p.stdout)
+        r = self.finish(p, d or f"Done. {first}", output=text)
         if p.returncode and not p.timed_out and not p.aborted:
             r.summary = f"Command exited {p.returncode}. {first}"
             r.output = cap(p.stdout + p.stderr)  # a failing shell command's output is still informative
@@ -48,7 +50,21 @@ class HostShell(BaseTool):
     schema = schema("host_shell", "Run an allowlisted read-only command on the host (no pipes/redirects).",
                     _CMD_SCHEMA, ["command"])
 
+    hints: dict[str, str] = {}  # program -> "tool (action x)" for plugin tools that do it (set by the registry)
+
+    def _hint(self, cmd: str) -> str:
+        words = cmd.split()
+        prog = words[1] if words[:1] == ["sudo"] and len(words) > 1 else (words[0] if words else "")
+        h = self.hints.get(prog.rsplit("/", 1)[-1])
+        return f" Use the {h} tool instead." if h else ""
+
     def plan(self, kw):
+        try:
+            return self._plan(kw)
+        except ToolError as e:
+            raise ToolError(str(e) + self._hint(str(kw.get("command", "")).strip())) from None
+
+    def _plan(self, kw):
         cmd = str(kw.get("command", "")).strip()
         if not cmd:
             raise ToolError("empty command")
@@ -69,7 +85,9 @@ class HostShell(BaseTool):
         from .base import run_process
         p = run_process(plan.argv, plan.timeout)
         out = (p.stdout or p.stderr).strip()
-        r = self.finish(p, (out.splitlines()[0][:150] if out else "Done."))
+        from .digest import with_digest
+        d, text = with_digest(plan.command, p.stdout)
+        r = self.finish(p, d or (out.splitlines()[0][:150] if out else "Done."), output=text)
         if p.returncode and not p.timed_out and not p.aborted:
             r.output = cap(p.stdout + p.stderr)
         return r

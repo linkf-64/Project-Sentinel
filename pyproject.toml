@@ -51,5 +51,6 @@ testpaths = ["tests"]
 markers = [
     "whisper_model: needs the faster-whisper model download",
     "finetune_slow: heavy fine-tuning test (needs torch, a model download, or Ollama); skipped by default",
+    "latency: reply-time check against the real models (needs Ollama); run with -m latency",
 ]
-addopts = "-m 'not finetune_slow'"
+addopts = "-m 'not finetune_slow and not latency'"

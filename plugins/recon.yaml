@@ -1,0 +1,14 @@
+# Active checks against a target: scope-checked, need active_scanning in scope.yaml.
+name: recon
+description: Quick active checks of one in-scope target.
+run_on: kali
+risk: network_active
+actions:
+  http_headers: {description: "URL", command: ["curl", "-sS", "-k", "-I", "-m", "15", "{target}"], timeout_s: 30}
+  tls: {description: "host:port, sslscan", command: ["sslscan", "--no-colour", "{target}"], timeout_s: 120}
+  waf: {description: "URL, wafw00f", command: ["wafw00f", "{target}"], timeout_s: 120}
+  smb_shares: {description: "host, null session", command: ["smbclient", "-N", "-L", "//{target}"], timeout_s: 60}
+  dns_enum: {description: "domain, dnsrecon + zone transfer", command: ["dnsrecon", "-d", "{target}"], timeout_s: 180}
+params:
+  target: {description: "Target for the action.", target: true, pattern: "[^\\s'\"]+"}
+modes: [kali]
