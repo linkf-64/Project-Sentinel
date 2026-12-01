@@ -173,3 +173,22 @@ def test_web_search_searxng_not_running(tmp_path):
     t, _ = make(WebSearch, tmp_path, h, engine="searxng")
     res = t.run(query="x")
     assert not res.ok and "not running" in res.output and "docker compose" in res.output
+
+
+def test_fetch_page_empty_js_page_is_an_error_with_hint(tmp_path):
+    def h(req):
+        if req.url.path == "/vic/forecasts/pakenham.shtml":
+            return httpx.Response(301, headers={"location": "https://nmap.org/search?query=pakenham"})
+        return httpx.Response(200, text="<html><head><title>Search</title><script>app()</script></head>"
+                                        "<body><div id='root'></div></body></html>",
+                              headers={"content-type": "text/html"})
+    t, _ = make(FetchPage, tmp_path, h)
+    res = t.run(url="https://nmap.org/vic/forecasts/pakenham.shtml")
+    assert not res.ok and "no readable text" in res.output and "JavaScript" in res.output
+    assert "redirected" in res.output and "Do not guess" in res.output
+
+
+def test_fetch_page_404_says_do_not_guess(tmp_path):
+    t, _ = make(FetchPage, tmp_path, lambda r: httpx.Response(404, text="nope"))
+    res = t.run(url="https://nmap.org/missing/")
+    assert not res.ok and "HTTP 404" in res.output and "Do not guess" in res.output
