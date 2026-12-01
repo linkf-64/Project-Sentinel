@@ -453,18 +453,28 @@ class Engine:
         self._busy.set()
         self._idle.clear()
         sess = self.session
+        sess.cancel.clear()  # here, not in turn(): a Stop pressed during the summary wait must still count
         threading.Thread(target=self._run_turn, args=(sess, text, on_text, on_done),
                          daemon=True, name="sentinel-turn").start()
 
     def _run_turn(self, sess, text, on_text, on_done) -> None:
         self._compact_idle.wait(120)  # a summary of the last turns may still run (usually done by now)
         reply: str | None = None
+        if sess.cancel.is_set():  # stopped before the question started
+            self._busy.clear()
+            self._idle.set()
+            self._set_state("listening" if self._voice_on else "idle")
+            try:
+                on_done("")
+            except Exception:  # noqa: BLE001
+                pass
+            return
         tts = self._tts if self.speak_replies else None
         ack, self._ack_next = getattr(self, "_ack_next", False), False
         self._set_state("thinking")
         try:
             if tts is None:
-                reply = sess.turn(text, on_text)
+                reply = sess.turn(text, on_text, keep_cancel=True)
             else:
                 from main import text_bridge
                 put, close, chunks = text_bridge()
@@ -472,7 +482,7 @@ class Engine:
 
                 def worker() -> None:
                     try:
-                        box.append(sess.turn(text, lambda c: (on_text(c), put(c))))
+                        box.append(sess.turn(text, lambda c: (on_text(c), put(c)), keep_cancel=True))
                     finally:
                         close()
 

@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from core.interfaces import ToolResult
 
+from .cmdscan import ambiguous_ip
 from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
 
 PROFILES = {
@@ -123,6 +124,8 @@ class NmapScan(BaseTool):
         target, urlport = normalize_target(str(kw.get("target", "")))
         if not target or target.startswith("-") or not _TARGET_RE.match(target):
             raise ToolError("invalid target")
+        if ambiguous_ip(target):
+            raise ToolError("ambiguous IP notation; write the address as a.b.c.d")
         prof = kw.get("profile") or "quick"
         if prof not in PROFILES:
             raise ToolError(f"unknown profile {prof}")

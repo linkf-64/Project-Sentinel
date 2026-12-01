@@ -34,7 +34,7 @@ class FakeSession:
         self.agent = FakeAgent()
         self.cancel = threading.Event()
 
-    def turn(self, text, on_text):
+    def turn(self, text, on_text, keep_cancel=False):
         self.cancel.clear()
         self.history.append(self.sid, {"role": "user", "content": text})
         out = ""

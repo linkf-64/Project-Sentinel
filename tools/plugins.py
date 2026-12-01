@@ -36,14 +36,17 @@ from typing import Any
 
 import yaml
 
+from core.config import ROOT
 from core.interfaces import ToolResult
 
+from .cmdscan import INTERPRETERS, SHELLS, base as _base, unwrap
 from .base import BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, run_process, schema
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 RISKS = ("read", "write", "network_active", "destructive")
 DEFAULTS = {"enabled": True, "dir": "plugins", "allow_python": True}
+_BAD_PROGS = SHELLS | INTERPRETERS | {"eval", "env", "exec", "xargs"}
 _errors: list[str] = []
 
 
@@ -63,6 +66,15 @@ def _argv(cmd: Any, src: str) -> list[str]:
     cmd = [str(c) for c in cmd]
     if PARAM_RE.search(cmd[0]):
         raise ValueError(f"{src}: the program name (first command item) cannot be a parameter")
+    # the real program (after sudo/env/timeout...) must be fixed and must not be a shell or interpreter:
+    # a model-editable YAML plugin would otherwise be a way to run arbitrary code
+    i = unwrap(cmd)
+    prog = cmd[i] if i < len(cmd) else cmd[0]
+    if PARAM_RE.search(prog):
+        raise ValueError(f"{src}: the program name (first command item) cannot be a parameter")
+    b = _base(prog)
+    if b in _BAD_PROGS or b.startswith(("python", "pypy")) or b in ("env", "eval") or _base(cmd[0]) in ("env", "eval"):
+        raise ValueError(f"{src}: a plugin cannot run a shell or interpreter ({b}); use a Python plugin instead")
     return cmd
 
 
@@ -265,6 +277,7 @@ def load_plugins(cfg: dict, confirmer, scope, audit, taken: set[str] | None = No
     if not pc.get("enabled", True):
         return []
     d = Path(pc["dir"]).expanduser()
+    d = d if d.is_absolute() else ROOT / d  # not relative to the current working directory
     if not d.is_dir():
         return []
     taken = set(taken or ())

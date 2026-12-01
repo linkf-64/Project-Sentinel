@@ -1,6 +1,7 @@
 """Shared tool machinery: process runner with kill switch, safety gate, BaseTool."""
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ from typing import Any
 from core.interfaces import Confirmer, ToolResult
 
 from .audit import AuditLog
+from .cmdscan import analyse, destructive_tokens
 from .scope import Scope
 
 # ---------------------------------------------------------------- process runner
@@ -120,13 +122,18 @@ DESTRUCTIVE_PATTERNS = [
     r"\bchmod\s+(-\S+\s+)*-R\s+\S*\s*/(\s|$)", r"\bchmod\s+-R\s+/(\s|$)", r"\bchown\s+-R\s+\S+\s+/(\s|$)",
     r":\s*\(\s*\)\s*\{.*\|.*&.*\}\s*;?\s*:",
     r"\b(shutdown|reboot|poweroff|halt)\b", r">\s*/dev/sd",
+    # redirects (> or >>) into system dirs or the home dir
+    r">>?\s*[\"']?(/(etc|boot|usr|bin|sbin|lib\w*|var|root|sys)(/|\b)|~|\$HOME|\$\{HOME\})",
+    # download-and-run, also bash <(curl ...) and sh -c "$(curl ...)"
+    r"\|\s*(sudo\s+(-\S+\s+)*)?(env\s+)?(\S*/)?((ba|da|z|k|c|tc|fi|a)?sh|python[\d.]*|perl|ruby|php|node)\b",
+    r"\b(ba|da|z|k)?sh\s+(-\S+\s+)*<\(", r"-c\s+[\"']?\$\(\s*(curl|wget)\b",
 ]
 EXPLOIT_PATTERN = re.compile(r"\b(msfconsole|msfvenom|metasploit|sqlmap|hydra|medusa|exploit|searchsploit\s+-m)\b", re.I)
 _DESTRUCTIVE = [re.compile(p) for p in DESTRUCTIVE_PATTERNS]
 
 
 def is_destructive(cmd: str) -> bool:
-    return any(p.search(cmd) for p in _DESTRUCTIVE)
+    return any(p.search(cmd) for p in _DESTRUCTIVE) or destructive_tokens(cmd)
 
 
 def is_exploit(cmd: str) -> bool:
@@ -141,8 +148,8 @@ _FILE_EXT = {"txt", "xml", "json", "log", "py", "sh", "conf", "lst", "gz", "html
              "pcap", "dic", "jar", "war", "exe", "elf", "bak", "tmp", "cnf", "list", "c", "h", "pem", "key", "crt"}
 
 
-def extract_targets(cmd: str) -> list[str]:
-    """Best-effort extraction of IPs/CIDRs/ranges/hostnames/URLs from a shell command."""
+def _extract_plain(cmd: str) -> list[str]:
+    """Basic extraction of IPs/CIDRs/ranges/hostnames/URLs/IPv6 from a shell command."""
     found: list[str] = []
     for u in _URL_RE.findall(cmd):
         found.append(u.rstrip(".,)"))
@@ -156,9 +163,12 @@ def extract_targets(cmd: str) -> list[str]:
             part = part.strip("'\"")
             if not part or part.startswith("/") or part.startswith("-") and not _IP_RE.match(part.lstrip("-")):
                 continue
+            part = part.lstrip("@")                    # dig @server
             part = part.split(":")[0] if re.match(r"^[\w.-]+:\d+$", part) else part
             if _IP_RE.match(part):
                 found.append(part)
+            elif _v6(part):
+                found.append(_v6(part))
             elif part.lower() == "localhost":
                 found.append(part)
             elif _HOST_RE.match(part) and part.rsplit(".", 1)[1].lower() not in _FILE_EXT:
@@ -171,6 +181,31 @@ def extract_targets(cmd: str) -> list[str]:
     return out
 
 
+def _v6(part: str) -> str:
+    """The IPv6 address in `part` (also [addr] and [addr]:port), or ''."""
+    m = re.fullmatch(r"\[([^\]]+)\](?::\d+)?", part)
+    p = (m.group(1) if m else part).split("%")[0]
+    try:
+        ipaddress.IPv6Address(p)
+        return m.group(1) if m else part
+    except ValueError:
+        return ""
+
+
+def netscan(cmd: str):
+    """(targets, unchecked): every target we can find, and whether a network program may reach
+    targets we could not check (variables, input lists, bare hostnames, no target at all)."""
+    info = analyse(cmd, _extract_plain)
+    out = list(_extract_plain(cmd))
+    out += [t for t in info.targets if t not in out]
+    return out, info.unchecked
+
+
+def extract_targets(cmd: str) -> list[str]:
+    """Best-effort extraction of IPs/CIDRs/ranges/hostnames/URLs from a shell command."""
+    return netscan(cmd)[0]
+
+
 # ---------------------------------------------------------------- BaseTool
 def cap(text: str, n: int = 3000) -> str:
     text = text.strip()
@@ -179,6 +214,11 @@ def cap(text: str, n: int = 3000) -> str:
 
 class ToolError(Exception):
     """Invalid arguments etc. Becomes ToolResult(ok=False)."""
+    blocked = False   # True: a safety rule refused it (ToolResult.blocked)
+
+
+class BlockedError(ToolError):
+    blocked = True
 
 
 @dataclass
@@ -282,7 +322,8 @@ class BaseTool:
             plan = self.plan(kw)
         except ToolError as e:
             state["scope"] = "invalid"
-            return done(ToolResult(False, str(e), f"Invalid request: {e}"))
+            return done(ToolResult(False, str(e), f"{'Blocked' if e.blocked else 'Invalid request'}: {e}",
+                                   blocked=e.blocked))
         state["command"] = plan.command or None
 
         needs_net = self.risk == "network_active" or bool(plan.targets)

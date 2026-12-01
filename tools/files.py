@@ -1,13 +1,14 @@
 """Sandboxed file tools with realpath containment."""
 from __future__ import annotations
 
+import fnmatch
 import os
 from pathlib import Path
 
-from core.config import resolve
+from core.config import ROOT, resolve
 from core.interfaces import ToolResult
 
-from .base import BaseTool, Plan, ToolError, schema
+from .base import BaseTool, BlockedError, Plan, ToolError, schema
 
 
 def _contained(path: Path, roots: list[Path]) -> bool:
@@ -35,21 +36,44 @@ def _preview(text: str, n: int = PREVIEW_LINES) -> str:
     return "\n".join("  | " + ln[:160] for ln in lines[:n]) + more
 
 
+def _roots(cfg: dict, key: str) -> list[Path]:
+    return [resolve(d) for d in cfg["tools"]["files"].get(key, [])]
+
+
+def check_path(cfg: dict, raw: str, roots_keys: list[str]) -> Path:
+    """The read/write rules in one place (also used by host_shell): deny list, then containment."""
+    raw = str(raw).strip()
+    if not raw or "\x00" in raw:
+        raise ToolError("missing or invalid path")
+    p = resolve(raw)
+    if _denied(p, _roots(cfg, "deny")):
+        raise ToolError(f"path '{raw}' is protected (git data, virtual env, secrets, VM or model files)")
+    roots = [r for k in roots_keys for r in _roots(cfg, k)]
+    if not _contained(p, roots):
+        raise ToolError(f"path '{raw}' is outside the allowed directories")
+    return p
+
+
+# The safety layer and its config: Sentinel may read these but never write them (not even with confirm).
+WRITE_DENY_DEFAULT = ["scope.yaml", "config.yaml", "pyproject.toml", "uv.lock", "main.py", "core", "tools", "agent",
+                      "llm", "gui", "voice", "memory", "logs", "scripts", "docker", "plugins/*.py"]
+
+
+def write_denied(cfg: dict, p: Path) -> bool:
+    patterns = cfg["tools"]["files"].get("write_deny", WRITE_DENY_DEFAULT)
+    try:
+        rel = Path(os.path.realpath(p)).relative_to(os.path.realpath(ROOT)).as_posix()
+    except ValueError:
+        return False  # outside the project: the allowed-directories rule handles it
+    return any(fnmatch.fnmatch(rel, pat) or rel.startswith(pat.rstrip("/") + "/") for pat in patterns)
+
+
 class _FileTool(BaseTool):
     def _roots(self, key: str) -> list[Path]:
-        return [resolve(d) for d in self.cfg["tools"]["files"].get(key, [])]
+        return _roots(self.cfg, key)
 
     def _path(self, kw, roots_keys) -> Path:
-        raw = str(kw.get("path", "")).strip()
-        if not raw or "\x00" in raw:
-            raise ToolError("missing or invalid path")
-        p = resolve(raw)
-        if _denied(p, self._roots("deny")):
-            raise ToolError(f"path '{raw}' is protected (git data, virtual env, secrets, VM or model files)")
-        roots = [r for k in roots_keys for r in self._roots(k)]
-        if not _contained(p, roots):
-            raise ToolError(f"path '{raw}' is outside the allowed directories")
-        return p
+        return check_path(self.cfg, kw.get("path", ""), roots_keys)
 
     def _plugin_note(self, p: Path) -> str:
         """Extra text for the confirm dialog when the file is a plugin (a new tool for Sentinel)."""
@@ -65,6 +89,9 @@ class _FileTool(BaseTool):
     def _write_path(self, kw) -> tuple[Path, bool]:
         """(path, needs_confirmation). Free in write_dirs; confirm in confirm_write_dirs; else refused."""
         p = self._path(kw, ["write_dirs", "confirm_write_dirs"])
+        if write_denied(self.cfg, p):
+            raise BlockedError(f"'{kw.get('path')}' is part of Sentinel's safety layer or config; "
+                               "Sentinel cannot write it (tools.files.write_deny)")
         return p, not _contained(p, self._roots("write_dirs"))
 
     def plan(self, kw):

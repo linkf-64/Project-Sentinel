@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import re
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -23,6 +25,94 @@ SUMMARY_SHORTEN_PROMPT = (
     "Shorten these notes to at most 150 words. Keep every fact: targets, IP addresses, ports, names, "
     "findings, commands and results, decisions, and what the user wants next. Drop only repetition.")
 SUMMARY_MAX_CHARS = 1500
+ACT_NUDGE = ("[system note] You said that you are doing something, but you called no tool, so nothing "
+             "happened. Call the tool now. If you cannot do it, tell the user that in one sentence.")
+# A short reply whose last sentence only announces work ("Rewriting the file now.", "I'll fix it.").
+# Only work verbs count: "I'm glad I could help.", "I'll keep that in mind." and "During the scan, ..."
+# are normal answers, not announcements.
+_VERBS = ("run|scan|check|read|write|rewrite|create|fix|edit|update|search|fetch|look|open|save|add|delete|"
+          "remove|list|start|try|call|enumerate|test|query|download|install|make|change|modify|append|"
+          "generate|launch|execute|grab|pull|build|patch|retry|rerun|re-run|probe|crack|dump|brute-force")
+_VERBS_ING = ("running|scanning|checking|reading|writing|rewriting|creating|fixing|editing|updating|searching|"
+              "fetching|looking|opening|saving|adding|deleting|removing|listing|starting|trying|calling|"
+              "enumerating|testing|querying|downloading|installing|making|changing|modifying|appending|"
+              "generating|launching|executing|grabbing|pulling|building|patching|retrying|probing|cracking|"
+              "dumping|brute-forcing")
+_ANNOUNCE = re.compile(
+    rf"^(?:ok(?:ay)?[,.]?\s+|sure[,.!]?\s+|alright[,.]?\s+)?(?:now,?\s+|next,?\s+)?"
+    rf"(?:(?:i'll|i will|let me|i'm going to|i am going to)\s+(?:now\s+|first\s+|quickly\s+)?(?:{_VERBS})\b"
+    rf"|(?:i'm|i am)\s+(?:now\s+)?(?:{_VERBS_ING})\b"
+    # "Rewriting the file now." but not a gerund subject: "Scanning the lab is safe."
+    rf"|(?:{_VERBS_ING})\b(?!.*\b(?:is|was|are|were|can|could|will|would|should|may|might|must|helps?|"
+    rf"means|takes|needs|requires|works)\b))",
+    re.IGNORECASE)
+_ANNOUNCE_MAX_CHARS = 240
+
+
+def announces_action(text: str) -> bool:
+    """True for a short reply that says the model is about to act (and has not)."""
+    t = text.strip().replace("’", "'")
+    if not t or len(t) > _ANNOUNCE_MAX_CHARS or t.endswith("?"):
+        return False
+    last = re.split(r"(?<=[.!])\s+", t)[-1]
+    return bool(_ANNOUNCE.match(last))
+
+
+def is_context_overflow(e: BaseException) -> bool:
+    """The model server refused the request because it is longer than the model's context window."""
+    msg = str(e).lower()
+    return "context" in msg and any(w in msg for w in ("exceed", "too long", "maximum context", "context length"))
+
+
+_POLL_S = 0.1
+
+
+def _cancellable(make: Callable[[], Any], cancelled: Callable[[], bool]):
+    """Iterate the LLM stream in a helper thread, so the kill switch works at once, also while the model
+    loads or processes the prompt (no delta arrives then). On cancel the iteration simply ends; the
+    helper thread closes the HTTP stream when its next chunk arrives."""
+    q: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def pump() -> None:
+        gen = None
+        try:
+            gen = make()
+            for d in gen:
+                if stop.is_set():
+                    break
+                q.put(("delta", d))
+        except BaseException as e:  # noqa: BLE001  (re-raised in the agent thread)
+            q.put(("error", e))
+            return
+        finally:
+            close = getattr(gen, "close", None)
+            if stop.is_set() and close:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
+        q.put(("end", None))
+
+    threading.Thread(target=pump, daemon=True, name="sentinel-llm-stream").start()
+    try:
+        while True:
+            try:
+                kind, val = q.get(timeout=_POLL_S)
+            except queue.Empty:
+                if cancelled():
+                    return
+                continue
+            if kind == "delta":
+                yield val
+            elif kind == "error":
+                raise val
+            else:
+                return
+    finally:
+        stop.set()
+
+
 TOOL_BUDGET_NOTE = ("[system note] The tool budget for this question is used up. Do not call more tools. "
                     "Answer the user now from the results above, in two or three spoken sentences.")
 
@@ -137,7 +227,26 @@ class Agent:
             summary = shorter or summary[-SUMMARY_MAX_CHARS:]
         self.messages = [{"role": "user", "content": f"{SUMMARY_TAG}\n{summary}"},
                          {"role": "assistant", "content": "Noted."}, *self.messages[cut:]]
+        if self._turn_start is not None:
+            # keep pointing at the current question (shrink runs mid-turn), so the turn note stays on it
+            self._turn_start = self._turn_start - cut + 2 if self._turn_start >= cut else None
         return True
+
+    SHRINK_TOOL_CHARS = 1500
+
+    def shrink(self) -> None:
+        """Make the history fit a small context window: summarize all but the current question, then
+        cut long tool results that are still in the history."""
+        try:
+            self.compact(max_chars=0, keep_turns=1)
+        except Exception:  # noqa: BLE001  (a failed summary still lets the cut below run)
+            pass
+        n = self.SHRINK_TOOL_CHARS
+        for i, m in enumerate(self.messages):
+            c = m.get("content")
+            is_result = m.get("role") == "tool" or str(c or "").startswith("Tool result for ")
+            if is_result and isinstance(c, str) and len(c) > n:
+                self.messages[i] = {**m, "content": c[:n] + f"\n...[cut {len(c) - n} chars to fit the context]"}
 
     def _summarize(self, msgs: list[dict], keep_all: bool = False) -> str:
         lines = []
@@ -195,7 +304,7 @@ class Agent:
         self.messages.append({"role": "user", "content": user_text})
         spoken: list[str] = []
         self._summaries = []
-        ran_tools = nudged = capped = False
+        ran_tools = nudged = capped = act_nudged = shrunk = False
         rounds = 0
         tool_rounds = int(self.turn.get("tool_rounds", self.tool_rounds) or 0)
         max_steps = int(self.turn.get("max_steps", self.max_steps) or self.max_steps)
@@ -208,32 +317,50 @@ class Agent:
                 capped = True  # "quick answers" skill: stop the tool loop, make the model answer
                 self.messages.append({"role": "user", "content": TOOL_BUDGET_NOTE})
             tools = None if (self.fallback or capped) else (self.schemas or None)
-            stream = self.llm.chat(self._payload(), tools, True)
-            for delta in stream:
-                if cancelled():
-                    close = getattr(stream, "close", None)
-                    if close:
-                        close()
+            try:
+                payload = self._payload()
+                stream = _cancellable(lambda: self.llm.chat(payload, tools, True), cancelled)
+                for delta in stream:
+                    if cancelled():
+                        stream.close()
+                        if text:
+                            self.messages.append({"role": "assistant", "content": text})
+                        return "".join(spoken)
+                    if delta.get("content"):
+                        text += delta["content"]
+                        spoken.append(delta["content"])
+                        on_text(delta["content"])
+                    if delta.get("tool_calls"):
+                        if not calls and text.strip() and not text.endswith("\n"):
+                            # End the pre-tool sentence now, so TTS speaks it while the tool runs
+                            # (the splitter otherwise waits for the next character after ".").
+                            spoken.append("\n")
+                            on_text("\n")
+                        calls.extend(delta["tool_calls"])
+                if cancelled():  # stopped while the model was still loading or thinking (no delta yet)
                     if text:
                         self.messages.append({"role": "assistant", "content": text})
                     return "".join(spoken)
-                if delta.get("content"):
-                    text += delta["content"]
-                    spoken.append(delta["content"])
-                    on_text(delta["content"])
-                if delta.get("tool_calls"):
-                    if not calls and text.strip() and not text.endswith("\n"):
-                        # End the pre-tool sentence now, so TTS speaks it while the tool runs
-                        # (the splitter otherwise waits for the next character after ".").
-                        spoken.append("\n")
-                        on_text("\n")
-                    calls.extend(delta["tool_calls"])
+            except Exception as e:
+                # The request no longer fits the model's context: shorten the history once and retry.
+                if shrunk or text or calls or not is_context_overflow(e):
+                    raise
+                shrunk = True
+                self.shrink()
+                continue
 
             if calls and capped:
                 calls = []  # the model asked for a tool after the budget: ignore it (json_fallback text calls)
             if not calls:
                 if text.strip():
                     self.messages.append({"role": "assistant", "content": text})
+                    if self.schemas and not capped and not act_nudged and announces_action(text):
+                        # "Rewriting the file now." with no tool call: nothing ran. Ask once for the call.
+                        act_nudged = True
+                        self.messages.append({"role": "user", "content": ACT_NUDGE})
+                        spoken.append("\n")
+                        on_text("\n")
+                        continue
                     return "".join(spoken)
                 if ran_tools and not nudged and not capped:
                     nudged = True

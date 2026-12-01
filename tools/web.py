@@ -5,6 +5,8 @@ import json
 import re
 import shlex
 
+from .cmdscan import ambiguous_ip
+from .scope import extract_host
 from .base import BaseTool, Plan, ToolError, cap, kali_argv, run_process, schema
 
 _URLCHARS = re.compile(r"^[A-Za-z0-9_.:/\-?=&%~@+,#\[\]]+$")
@@ -14,6 +16,8 @@ def _url(kw, key="target") -> str:
     t = str(kw.get(key, "")).strip()
     if not t or t.startswith("-") or not _URLCHARS.match(t):
         raise ToolError("invalid target")
+    if ambiguous_ip(extract_host(t if "://" in t else "http://" + t)):
+        raise ToolError("ambiguous IP notation; write the address as a.b.c.d")
     return t if "://" in t else "http://" + t
 
 

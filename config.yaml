@@ -110,6 +110,8 @@ tools:
     write_dirs: ["./data/notes", "./reports"]   # free writes (no confirmation)
     confirm_write_dirs: ["."]             # writes anywhere else in the project ask you to type 'confirm'
     deny: [".git", ".venv", ".env", "docker/searxng/.env", "data/vm", "models"]   # never read or written
+    write_deny: ["scope.yaml", "config.yaml", "pyproject.toml", "uv.lock", "main.py", "core", "tools", "agent",
+                 "llm", "gui", "voice", "memory", "logs", "scripts", "docker", "plugins/*.py"]   # the model never writes these (safety code, scope, audit log); YAML plugins stay writable with confirm
   kali:
     container: "sentinel-kali"
     network: "sentinel-lab"
@@ -263,7 +265,7 @@ finetune:
       merged_dir: "finetune/outputs/cpu/merged"
       merge_dtype: "bfloat16"
       merge_device: "cpu"
-    parameters: {"temperature": 0.4, "num_ctx": 4096}
+    parameters: {"temperature": 0.4, "num_ctx": 8192}
   eval:
     base_model: null                      # Ollama tag of the base; null = export.ollama_base_tag for the backend
     tuned_model: null                     # Ollama tag of the tuned model; null = export.ollama_name

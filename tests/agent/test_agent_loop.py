@@ -576,3 +576,111 @@ def test_compact_keeps_earlier_summary_word_for_word():
     s = a.messages[0]["content"]
     assert "Target 10.20.30.40, client Northwind." in s and "Asked about shells." in s
     assert "Northwind" not in llm.calls[1][0][1]["content"]    # the old summary is not re-summarized
+
+
+# ---------------------------------------------------------------- announced work, context overflow
+def test_announces_action():
+    from agent.loop import announces_action
+    for t in ("Rewriting the file with spaces everywhere.", "I'm fixing the YAML now.",
+              "The file has tabs. I'll rewrite it.", "Let me check the file."):
+        assert announces_action(t), t
+    for t in ("The scan found port 80 open.", "Should I rewrite it?", "Done. The file is fixed.",
+              "Nothing to do.", "I'm " + "very " * 80 + "sure."):
+        assert not announces_action(t), t
+
+
+def test_announce_without_tool_call_is_nudged_once():
+    a, llm, tool = mk([[{"content": "Rewriting the file now."}], [call("x")], [{"content": "Done."}]])
+    out = a.run("fix it", lambda s: None)
+    assert tool.ran == [{"text": "x"}] and out.endswith("Done.")
+    assert "called no tool" in llm.calls[1][0][-1]["content"]
+    # a second announce in the same turn is the answer (no endless loop)
+    b, llm2, _ = mk([[{"content": "Rewriting the file now."}], [{"content": "Rewriting the file now."}]])
+    b.run("fix it", lambda s: None)
+    assert len(llm2.calls) == 2
+
+
+class OverflowLLM(FakeLLM):
+    """First real request fails like Ollama does when the prompt is longer than num_ctx."""
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.failed = False
+
+    def chat(self, messages, tools, stream=True):
+        if not self.failed and tools is not None:
+            self.failed = True
+            raise RuntimeError("Error code: 400 - request (4096 tokens) exceeds the available context size "
+                               "(4096 tokens), try increasing it")
+        yield from super().chat(messages, tools, stream)
+
+
+def test_context_overflow_shrinks_and_retries():
+    llm = OverflowLLM([[{"content": "short summary"}], [{"content": "Answer."}]])
+    a = Agent(llm, [EchoTool()], cfg(), system_prompt="SYS")
+    a.messages = [{"role": "user", "content": "old q"}, {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "t", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t", "content": "x" * 5000}, {"role": "assistant", "content": "old a"}]
+    assert a.run("new q", lambda s: None) == "Answer."
+    assert a.messages[0]["content"].startswith("[Summary") and "short summary" in a.messages[0]["content"]
+    assert all(len(str(m.get("content") or "")) < 2000 for m in a.messages)
+
+
+def test_other_errors_still_raise():
+    class Boom(FakeLLM):
+        def chat(self, *a, **k):
+            raise RuntimeError("connection refused")
+            yield  # noqa
+    a = Agent(Boom([]), [EchoTool()], cfg(), system_prompt="SYS")
+    with pytest.raises(RuntimeError):
+        a.run("q", lambda s: None)
+
+
+def test_announces_action_ignores_normal_replies():
+    from agent.loop import announces_action
+    for t in ("I'm glad I could help.", "I'm not sure about that.", "Thanks! I'm Sentinel.",
+              "During the scan, port 80 was open.", "Using a VPN is a good idea.", "I'll keep that in mind.",
+              "Scanning the lab network is safe.", "Let me know if you need more."):
+        assert not announces_action(t), t
+    for t in ("Port 22 is open. Running the scan now.", "Okay, I'll run nmap against it.",
+              "I’m checking the file.", "I am going to scan the host."):
+        assert announces_action(t), t
+
+
+def test_announce_nudge_also_in_json_fallback_mode():
+    a, llm, tool = mk([[{"content": "Rewriting the file now."}],
+                       [{"tool_calls": [{"id": "c1", "name": "echo", "arguments": {"text": "x"}}]}],
+                       [{"content": "Done."}]], mode="json_fallback")
+    a.run("fix it", lambda s: None)
+    assert tool.ran == [{"text": "x"}]
+
+
+def test_turn_note_survives_context_shrink():
+    llm = OverflowLLM([[{"content": "summary"}], [{"content": "Answer."}]])
+    a = Agent(llm, [EchoTool()], cfg(), system_prompt="SYS")
+    a.messages = [m for i in range(4) for m in ({"role": "user", "content": f"q{i} " + "x" * 400},
+                                                 {"role": "assistant", "content": "a"})]
+    a.set_turn({"note": "TURN-NOTE"})
+    assert a.run("new q", lambda s: None) == "Answer."
+    last = llm.calls[-1][0]
+    q = [m for m in last if m["role"] == "user" and m["content"].startswith("new q")]
+    assert q and "TURN-NOTE" in q[0]["content"]
+    assert a.messages[a._turn_start]["content"] == "new q"
+
+
+def test_stop_works_before_the_first_delta():
+    import time
+    release = threading.Event()
+
+    class Slow(FakeLLM):
+        def chat(self, messages, tools, stream=True):
+            release.wait(5)  # the model is still loading: no delta yet
+            yield {"content": "late"}
+
+    a = Agent(Slow([]), [EchoTool()], cfg(), system_prompt="SYS")
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    t0 = time.monotonic()
+    out = a.run("q", lambda s: None, cancel)
+    release.set()
+    assert out == "" and time.monotonic() - t0 < 2

@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 from core.config import ROOT, load_config
 
+from .cmdscan import ambiguous_ip
+
 Net = ipaddress.IPv4Network | ipaddress.IPv6Network
 _RANGE_RE = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3}|\d{1,3})$")
 
@@ -129,6 +131,8 @@ class Scope:
             return self._check_span(raw, net.network_address, net.broadcast_address)
         except ValueError:
             pass
+        if ambiguous_ip(host):  # getaddrinfo reads 172.036.0.5 / 0xac1e0005 as 172.30.0.5, nmap may not
+            return ScopeDecision(raw, False, reason=f"{host}: ambiguous IP notation; write the address as a.b.c.d")
         h = host.lower().rstrip(".")
         if self._domain_match(h, self.excluded_domains):
             return ScopeDecision(raw, False, True, f"{h} is excluded")
@@ -145,6 +149,16 @@ class Scope:
                 if any(a in ex for ex in self.excluded_nets if ex.version == a.version):
                     return ScopeDecision(raw, False, True, f"{h} resolves to excluded {ip}")
         if self._domain_match(h, self.domains):
+            # a lab name must not point outside the lab: every resolved IP in scope or non-global.
+            # (If it does not resolve here, lab names only resolve inside the Kali box: keep it in scope.)
+            for ip in ips or []:
+                try:
+                    a = ipaddress.ip_address(ip)
+                except ValueError:
+                    continue
+                if a.is_global and not any(a in c for c in self.cidrs if c.version == a.version):
+                    return ScopeDecision(raw, False, reason=f"{h} is an authorized domain but resolves to the "
+                                                            f"public address {ip}")
             return ScopeDecision(raw, True, reason=f"{h} is an authorized domain")
         if not ips:
             return ScopeDecision(raw, False, reason=f"{h} does not resolve (treated as out of scope)")

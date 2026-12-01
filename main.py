@@ -83,8 +83,11 @@ class Session:
 
     last_level: str | None = None  # auto effort: the level picked for the last question
 
-    def turn(self, text: str, on_text: Callable[[str], None]) -> str:
-        self.cancel.clear()
+    def turn(self, text: str, on_text: Callable[[str], None], keep_cancel: bool = False) -> str:
+        """One question. keep_cancel=True: the caller already cleared `cancel` when the user sent the
+        question, so a Stop pressed since then still counts (the app waits for a summary first)."""
+        if not keep_cancel:
+            self.cancel.clear()
         start = len(self.agent.messages)
         auto = self.cfg["agent"].get("effort_level") == "auto"
         if auto:
@@ -94,14 +97,22 @@ class Session:
         try:
             return self.agent.run(text, on_text, self.cancel)
         except Exception as e:  # LLM server down, timeout, bad response: report, keep the session alive
-            msg = f" Sorry, the language model failed: {type(e).__name__}. Check that the model server is running."
+            from agent.loop import is_context_overflow
+            if is_context_overflow(e):
+                msg = (" Sorry, the language model failed: this chat is too long for the model's context "
+                       "window. Start a new chat.")
+            else:
+                msg = f" Sorry, the language model failed: {type(e).__name__}. Check that the model server is running."
             on_text(msg)
             console.print(f"\n[red]{type(e).__name__}: {e}[/red]")
             return msg
         finally:
             if auto:
                 self.agent.set_turn(None)
-            for m in self.agent.messages[start:]:
+            # the agent may have summarized older turns mid-question (context too long): its _turn_start
+            # still points at this question, `start` may not
+            ts = getattr(self.agent, "_turn_start", None)
+            for m in self.agent.messages[ts if isinstance(ts, int) else start:]:
                 self.history.append(self.sid, m)
 
     def stop(self) -> None:

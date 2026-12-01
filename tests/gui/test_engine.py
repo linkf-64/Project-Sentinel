@@ -31,7 +31,7 @@ class FakeSession:
         self.release.set()
         FakeSession.instances.append(self)
 
-    def turn(self, text, on_text):
+    def turn(self, text, on_text, keep_cancel=False):
         for c in ("Hel", "lo ", text):
             on_text(c)
         self.release.wait(5)
@@ -205,7 +205,7 @@ def test_send_while_busy_and_stop(engine):
 
 
 def test_send_reports_crash_via_on_done(engine):
-    def boom(text, on_text):
+    def boom(text, on_text, **kw):
         raise RuntimeError("kaput")
     engine.session.turn = boom
     chunks, done, res = [], threading.Event(), []
@@ -693,3 +693,15 @@ def test_engine_compacts_long_chat_after_reply(cfg):
     e.cfg["agent"]["compact"]["enabled"] = False
     e._compact_later(e.session)
     assert len(e.session.agent.calls) == 1
+
+
+def test_stop_during_summary_wait_skips_the_question(engine):
+    # A Stop pressed while the last turns are still being summarized must not be lost.
+    ran = []
+    engine.session.turn = lambda text, on_text, **kw: ran.append(text) or "x"
+    engine._compact_idle.clear()
+    done, res = threading.Event(), []
+    engine.send("q", lambda c: None, lambda r: (res.append(r), done.set()))
+    engine.stop()
+    engine._compact_idle.set()
+    assert done.wait(3) and ran == [] and res == [""] and not engine.busy
