@@ -27,7 +27,8 @@ from PySide6.QtWidgets import (
 from gui.render import render_html, strip_think_stream
 from gui.anim import HoverLift, Pulse, fade_in, flash_item, grow_in, slide_geometry
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
-from gui.widgets import KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup, dot_icon, icon
+from gui.widgets import (ElidedLabel, KaliPanel, ModelPicker, RobotWidget, SessionRow, ToolCard, ToolsPopup,
+                         dot_icon, icon)
 from gui.state import GuiState, date_group
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 
@@ -126,7 +127,7 @@ QToolBar QToolButton:checked {{ background: {ACCENT}; border-color: {ACCENT}; co
 QStatusBar {{ background: {BG}; border-top: 1px solid {BORDER}; color: {MUTED}; }}
 QStatusBar QLabel {{ padding: 0 10px; color: {MUTED}; }}
 QWidget#sidebar {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
-QWidget#brandBox, QWidget#header {{ background: transparent; }}
+QWidget#brandBox, QWidget#header, QWidget#headerSide {{ background: transparent; }}
 QToolButton#topBtn, QToolButton#topMenu {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px;
   padding: 6px 14px; color: {TEXT}; }}
 QToolButton#topMenu {{ padding-right: 30px; }}
@@ -868,44 +869,36 @@ class ScopeDialog(QDialog):
 
 # ------------------------------------------------------------------ main window
 class CenteredHeader(QWidget):
-    """Top bar: `left` and `right` at the edges, `center` always in the exact middle of the bar."""
+    """Top bar: `left` and `right` at the edges and `center` in the middle, all in one layout, so they can never
+    overlap (also when a side grows, e.g. the Kali panel button appearing). The two sides get equal stretch, so
+    `center` sits exactly in the middle while both fit in half the leftover space; on a narrow window the wider
+    side keeps what it needs and `center` moves over instead of covering it."""
 
-    GAP = 24
+    GAP = 16
 
     def __init__(self, left: QWidget, center: QWidget, right: QWidget) -> None:
         super().__init__()
         self.setObjectName("header")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.left, self.center, self.right = left, center, right
+        self.lbox, self.rbox = QWidget(), QWidget()
+        for box, w, at_end in ((self.lbox, left, False), (self.rbox, right, True)):
+            box.setObjectName("headerSide")
+            box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            bl = QHBoxLayout(box)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.setSpacing(0)
+            if at_end:
+                bl.addStretch(1)
+            bl.addWidget(w)
+            if not at_end:
+                bl.addStretch(1)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(left)
-        row.addStretch(1)
-        row.addWidget(right)
-        self.left, self.center, self.right = left, center, right
-        center.setParent(self)
-        center.adjustSize()
-
-    def minimumSizeHint(self):  # noqa: N802
-        s = super().minimumSizeHint()
-        need = 2 * max(self.left.sizeHint().width(), self.right.sizeHint().width()) \
-            + self.center.sizeHint().width() + 2 * self.GAP
-        h = max(s.height(), self.center.sizeHint().height())
-        return QSize(min(need, self.left.sizeHint().width() + self.right.sizeHint().width()
-                         + self.center.sizeHint().width() + 2 * self.GAP), h)
-
-    def sizeHint(self):  # noqa: N802
-        return self.minimumSizeHint()
-
-    def resizeEvent(self, ev) -> None:  # noqa: N802
-        super().resizeEvent(ev)
-        c = self.center
-        c.adjustSize()
-        x = (self.width() - c.width()) // 2
-        # keep clear of the side widgets when the window is narrow
-        x = max(x, self.left.geometry().right() + self.GAP)
-        x = min(x, self.right.geometry().left() - self.GAP - c.width())
-        c.move(max(0, x), (self.height() - c.height()) // 2)
-        c.raise_()
+        row.setSpacing(self.GAP)
+        row.addWidget(self.lbox, 1)
+        row.addWidget(center, 0, Qt.AlignVCenter)
+        row.addWidget(self.rbox, 1)
 
 
 class MainWindow(QMainWindow):
@@ -990,8 +983,9 @@ class MainWindow(QMainWindow):
         text.setObjectName("brand")
         set_wordmark(text, "SENTINEL", 13, 3)
         row.addWidget(text, 0, Qt.AlignVCenter)
-        self.status_top = QLabel("Ready")
+        self.status_top = ElidedLabel("Ready")  # shortens with "…" on a narrow window instead of widening the bar
         self.status_top.setObjectName("statusTop")
+        self.status_top.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.status_top.setMaximumWidth(180)
         row.addWidget(self.status_top, 0, Qt.AlignVCenter)
         return box
@@ -2650,7 +2644,8 @@ def make_app(argv: list[str] | None = None) -> QApplication:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Sentinel desktop GUI")
-    ap.add_argument("--voice", action="store_true", help="start with voice mode on")
+    ap.add_argument("--voice", action=argparse.BooleanOptionalAction, default=True,
+                    help="start with voice mode on (default: on; use --no-voice to start in text mode)")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=list(MODE_LABELS), help=f"regular | kali (default: {START_MODE})")
     ap.add_argument("--effort", choices=["auto", "low", "medium", "high"], help="start effort level for every model")
