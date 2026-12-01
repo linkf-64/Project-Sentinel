@@ -13,7 +13,8 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer,
+                            QVariantAnimation, Signal)
 from PySide6.QtGui import (QAction, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence,
                            QPalette, QShortcut)
 from PySide6.QtWidgets import (
@@ -561,10 +562,46 @@ class InputBox(QPlainTextEdit):
     submitted = Signal()
     focus_changed = Signal(bool)
 
+    MIN_H = 44          # one line
+    MAX_SHARE = 0.4     # at most this share of the window's height, then it scrolls
+
     def __init__(self) -> None:
         super().__init__()
         self.setPlaceholderText("Ask Sentinel anything")
-        self.setFixedHeight(56)
+        self.setFixedHeight(self.MIN_H)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._last_w = -1
+        self._grow = QVariantAnimation(self)  # the box eases to its new height instead of jumping
+        self._grow.setDuration(110)
+        self._grow.setEasingCurve(QEasingCurve.OutCubic)
+        self._grow.valueChanged.connect(lambda v: self.setFixedHeight(int(v)))
+        self.document().documentLayout().documentSizeChanged.connect(lambda _size: self._fit())
+        QTimer.singleShot(0, self._fit)
+
+    def _target_height(self) -> int:
+        """Height that shows every line (wrapped lines included), between one line and MAX_SHARE of the window."""
+        lines = max(1, int(round(self.document().size().height())))  # QPlainTextEdit: size is in lines
+        chrome = self.height() - self.viewport().height()  # frame and style padding around the text
+        want = lines * self.fontMetrics().lineSpacing() + 2 * self.document().documentMargin() + chrome
+        win = self.window()
+        cap = max(120, int((win.height() if win is not None else 800) * self.MAX_SHARE))
+        return int(max(self.MIN_H, min(want, cap)))
+
+    def _fit(self) -> None:
+        target = self._target_height()
+        end = self._grow.endValue() if self._grow.state() == QVariantAnimation.Running else self.height()
+        if target == end:
+            return
+        self._grow.stop()
+        self._grow.setStartValue(self.height())
+        self._grow.setEndValue(target)
+        self._grow.start()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        if self.width() != self._last_w:  # a new width re-wraps the text: refit (height changes are ours)
+            self._last_w = self.width()
+            QTimer.singleShot(0, self._fit)
 
     def focusInEvent(self, ev) -> None:  # noqa: N802
         super().focusInEvent(ev)
