@@ -8,7 +8,7 @@ from core.config import ROOT
 from core.interfaces import ToolResult
 
 from .files import check_path
-from .base import BaseTool, Plan, ToolError, cap, netscan, is_destructive, is_exploit, kali_argv, schema
+from .base import MAX_ANALYSE, BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, scan_command, schema
 
 _CMD_SCHEMA = {"command": {"type": "string", "description": "The shell command to run."}}
 
@@ -23,12 +23,36 @@ class KaliShell(BaseTool):
         cmd = str(kw.get("command", "")).strip()
         if not cmd:
             raise ToolError("empty command")
-        targets, unchecked = netscan(cmd)
+        targets, info = scan_command(cmd)
         # a network program with targets we cannot see (variables, input lists, bare hostnames): ask first
         confirm = ("Sentinel could not check every target of this command against scope.yaml:\n  " + cmd
-                   if unchecked else "")
+                   if info.unchecked else "")
+        if len(cmd) > MAX_ANALYSE:
+            confirm = (f"This command is very long ({len(cmd)} characters) and was not fully analysed:\n  "
+                       + cmd[:300] + " ...")
         return Plan(targets=targets, destructive=is_destructive(cmd), exploit=is_exploit(cmd),
-                    command=cmd, argv=kali_argv(self.cfg, cmd), timeout=self.timeout, confirm=confirm)
+                    command=cmd, argv=kali_argv(self.cfg, cmd), timeout=self.timeout, confirm=confirm,
+                    excluded_ok=self._skipped(targets, info))
+
+    def _skipped(self, targets, info) -> dict:
+        """target -> excluded nets that an --exclude of the same command skips (nmap/masscan)."""
+        import ipaddress
+        out = {}
+        for t in targets:
+            specs = info.exclusions.get(t)
+            ov = self.scope.excluded_overlaps(t) if specs else None
+            if not ov:
+                continue
+            nets = []
+            for sp in specs:
+                try:
+                    nets.append(ipaddress.ip_network(sp, strict=False))
+                except ValueError:
+                    pass
+            if all(any(ipaddress.ip_network(o, strict=False).version == n.version and
+                       ipaddress.ip_network(o, strict=False).subnet_of(n) for n in nets) for o in ov):
+                out[t] = ov
+        return out
 
     def execute(self, kw, plan):
         p = self.run_proc(plan)
@@ -100,6 +124,22 @@ class HostShell(BaseTool):
                    or x.startswith("--batch") for x in args):
                 raise ToolError("ip exec and ip -batch are not allowed")
             return argv
+        if prog in ("date", "ss"):
+            # date -f/--file and ss -F/--filter read a FILE and echo its lines in error text
+            for a in args:
+                if a == "--":
+                    break
+                if a.startswith("--"):
+                    key = a.split("=", 1)[0]
+                    if key in ("--file", "--filter", "--reference", "--set") or \
+                            (len(key) > 2 and any(o.startswith(key) for o in ("--file", "--filter", "--reference", "--set"))):
+                        raise ToolError(f"{prog} {key} reads a file or changes state and is not allowed")
+                elif a.startswith("-") and len(a) > 1:
+                    bad = "fFrs" if prog == "date" else "F"
+                    if any(c in bad for c in a[1:]):
+                        raise ToolError(f"{prog} option -{[c for c in a[1:] if c in bad][0]} reads a file "
+                                        "or changes state and is not allowed")
+            return argv
         if prog not in _READERS:
             return argv
         recursive = False
@@ -110,8 +150,11 @@ class HostShell(BaseTool):
                 raise ToolError(f"{e} (host_shell {prog} follows the read_file rules)") from None
         if prog == "grep":
             recursive = any(a in ("-r", "-R", "--recursive", "--dereference-recursive") or
-                            (re.fullmatch(r"-[A-Za-z]+", a) and re.search("[rR]", a)) or a == "--directories=recurse"
-                            for a in args)
+                            (re.fullmatch(r"-[A-Za-z]+", a) and re.search("[rR]", a)) or
+                            a == "--directories=recurse" or
+                            (a in ("-d", "--directories") and k + 1 < len(args) and args[k + 1] == "recurse") or
+                            (re.fullmatch(r"-[A-Za-z]*d", a) and k + 1 < len(args) and args[k + 1] == "recurse")
+                            for k, a in enumerate(args))
         if recursive:  # do not walk into protected folders below an allowed one
             argv = argv[:1] + ["--exclude-dir=.git", "--exclude-dir=.venv", "--exclude-dir=vm",
                                "--exclude-dir=models", "--exclude=.env*"] + args

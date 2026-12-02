@@ -24,6 +24,7 @@ class ScopeDecision:
     reason: str = ""
     host: str = ""
     contained: bool = True  # False when the span is not inside an authorized network
+    span: bool = False      # the target is a range/CIDR (not one address or one name)
 
 
 def _default_resolver(host: str) -> list[str]:
@@ -36,14 +37,19 @@ def extract_host(target: str) -> str:
     t = target.strip()
     if not t:
         return t
-    if "://" in t:
-        return urlparse(t).hostname or ""
-    if "/" in t:
-        try:
-            ipaddress.ip_network(t, strict=False)
-            return t  # CIDR
-        except ValueError:
-            return urlparse("//" + t).hostname or ""
+    try:
+        if "://" in t:
+            return urlparse(t).hostname or ""
+        if "/" in t:
+            try:
+                ipaddress.ip_network(t, strict=False)
+                return t  # CIDR
+            except ValueError:
+                return urlparse("//" + t).hostname or ""
+        if "@" in t:  # user@host (and user@host:port)
+            return extract_host(t.rsplit("@", 1)[1])
+    except ValueError:  # e.g. an unbalanced IPv6 bracket: no host, so the target is refused
+        return ""
     if t.count(":") == 1:  # host:port
         return t.split(":")[0]
     return t
@@ -53,33 +59,47 @@ class Scope:
     def __init__(self, data: dict, resolver: Callable[[str], list[str]] | None = None):
         at = data.get("authorized_targets") or {}
         self.engagement = data.get("engagement", "")
-        self.cidrs: list[Net] = [ipaddress.ip_network(c, strict=False) for c in at.get("cidrs", [])]
-        self.domains = [d.lower().rstrip(".") for d in at.get("domains", [])]
+        self.cidrs: list[Net] = [ipaddress.ip_network(c, strict=False) for c in (at.get("cidrs") or [])]
+        # "*.lab.local" / ".lab.local": sub-domains only; "lab.local": the name and its sub-domains
+        self.domains: list[str] = []
+        self.wild_domains: list[str] = []
+        for d in (at.get("domains") or []):
+            d = str(d).lower().strip().rstrip(".")
+            if d.startswith("*."):
+                self.wild_domains.append(d[2:])
+            elif d.startswith("."):
+                self.wild_domains.append(d[1:])
+            elif "*" in d or not d:
+                raise ValueError(f"scope.yaml: unsupported domain entry {d!r} (use 'name' or '*.name')")
+            else:
+                self.domains.append(d)
         self.excluded_nets: list[Net] = []
         self.excluded_domains: list[str] = []
         for e in data.get("excluded") or []:
             try:
                 self.excluded_nets.append(ipaddress.ip_network(str(e), strict=False))
             except ValueError:
-                self.excluded_domains.append(str(e).lower().rstrip("."))
+                e = str(e).lower().rstrip(".")
+                self.excluded_domains.append(e[2:] if e.startswith("*.") else e.lstrip("."))
         self.active_scanning = bool(data.get("active_scanning", False))
         self.require_confirmation_for = set(data.get("require_confirmation_for") or [])
         self.resolver = resolver or _default_resolver
 
     # -- helpers
     def _domain_match(self, host: str, domains: list[str]) -> bool:
-        return any(host == d or host.endswith("." + d) for d in domains)
+        return any(host == d or host.endswith("." + d) for d in domains) or \
+            (domains is self.domains and any(host.endswith("." + w) for w in self.wild_domains))
 
     def _check_span(self, target: str, lo, hi) -> ScopeDecision:
         for ex in self.excluded_nets:
             if ex.version == lo.version and not (hi < ex.network_address or lo > ex.broadcast_address):
                 inside = any(c.version == lo.version and lo in c and hi in c for c in self.cidrs)
                 return ScopeDecision(target, False, True, f"{target} includes excluded address {ex}",
-                                     contained=inside)
+                                     contained=inside, span=lo != hi)
         for c in self.cidrs:
             if c.version == lo.version and lo in c and hi in c:
-                return ScopeDecision(target, True, reason=f"within {c}")
-        return ScopeDecision(target, False, reason=f"{target} is not inside an authorized network")
+                return ScopeDecision(target, True, reason=f"within {c}", span=lo != hi)
+        return ScopeDecision(target, False, reason=f"{target} is not inside an authorized network", span=lo != hi)
 
     def excluded_overlaps(self, target: str) -> list[str] | None:
         """For a CIDR/range fully inside authorized CIDRs that only overlaps excluded addresses,
@@ -110,7 +130,10 @@ class Scope:
         host = extract_host(target)
         if not host:
             return ScopeDecision(raw, False, reason="empty target", host=host)
-        d = self._check_host(raw, host)
+        try:
+            d = self._check_host(raw, host)
+        except Exception as e:  # noqa: BLE001  (never let a odd target escape as an exception)
+            d = ScopeDecision(raw, False, reason=f"cannot check {raw!r}: {e}")
         d.host = host
         return d
 
@@ -149,16 +172,17 @@ class Scope:
                 if any(a in ex for ex in self.excluded_nets if ex.version == a.version):
                     return ScopeDecision(raw, False, True, f"{h} resolves to excluded {ip}")
         if self._domain_match(h, self.domains):
-            # a lab name must not point outside the lab: every resolved IP in scope or non-global.
+            # a lab name must not point outside the lab: if it resolves, EVERY address must be inside the
+            # authorized CIDRs (loopback, link-local, LAN and public addresses are all refused).
             # (If it does not resolve here, lab names only resolve inside the Kali box: keep it in scope.)
             for ip in ips or []:
                 try:
                     a = ipaddress.ip_address(ip)
                 except ValueError:
-                    continue
-                if a.is_global and not any(a in c for c in self.cidrs if c.version == a.version):
-                    return ScopeDecision(raw, False, reason=f"{h} is an authorized domain but resolves to the "
-                                                            f"public address {ip}")
+                    return ScopeDecision(raw, False, reason=f"{h} resolves to an unreadable address {ip}")
+                if not any(a in c for c in self.cidrs if c.version == a.version):
+                    return ScopeDecision(raw, False, reason=f"{h} is an authorized domain but resolves to {ip}, "
+                                                            f"which is outside the authorized networks")
             return ScopeDecision(raw, True, reason=f"{h} is an authorized domain")
         if not ips:
             return ScopeDecision(raw, False, reason=f"{h} does not resolve (treated as out of scope)")

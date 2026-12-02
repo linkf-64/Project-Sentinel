@@ -28,15 +28,21 @@ class ThinkStripper:
         # Until we know which case this is, the first lead_window characters are held back.
         self.lead_window = lead_window
         self.started = lead_window <= 0
+        self.strip_nl = False  # right after </think>: drop the newlines that arrive in a later chunk
 
     def feed(self, text: str) -> str:
         self.buf += text
+        if self.strip_nl and not self.inside:
+            self.buf = self.buf.lstrip("\n")
+            if self.buf:
+                self.strip_nl = False
         if not self.started:
             close = self.buf.find(THINK_CLOSE)
             opened = self.buf.find(THINK_OPEN)
             if close >= 0 and (opened < 0 or close < opened):
                 self.dropped += close  # reasoning whose "<think>" the template already wrote
                 self.buf = self.buf[close + len(THINK_CLOSE):].lstrip("\n")
+                self.strip_nl = not self.buf
                 self.started = True
             elif opened >= 0 or len(self.buf) > self.lead_window:
                 self.started = True
@@ -53,6 +59,7 @@ class ThinkStripper:
                     break
                 self.dropped += i
                 self.buf = self.buf[i + len(THINK_CLOSE):].lstrip("\n")
+                self.strip_nl = not self.buf
                 self.inside = False
             else:
                 i = self.buf.find(THINK_OPEN)
@@ -255,6 +262,14 @@ class _Holdback:
 
 # ---------------------------------------------------------------- client
 
+def _complete_json(s: str) -> bool:
+    try:
+        json.loads(s)
+        return True
+    except ValueError:
+        return False
+
+
 def _merge_tool_delta(acc: dict, by_idx: dict, by_id: dict, last: list, tc: Any) -> None:
     """Merge one streamed tool_call fragment into `acc`.
 
@@ -270,10 +285,14 @@ def _merge_tool_delta(acc: dict, by_idx: dict, by_id: dict, last: list, tc: Any)
     key: int | None
     if tid and tid in by_id:
         key = by_id[tid]
+        if idx is not None and name and acc[key]["name"] and by_idx.get(idx) != key:
+            key = None  # the same id reused for another parallel call (another index)
     elif idx is not None:
         key = by_idx.get(idx)
         if key is not None and tid and acc[key]["id"] and acc[key]["id"] != tid and acc[key]["name"]:
             key = None  # same index, different call id: a new parallel call
+        elif key is not None and not tid and name and acc[key]["name"] and _complete_json(acc[key]["args"]):
+            key = None  # a full new name after a finished call at the same index: a new call
     else:
         key = None if (tid or name) else last[0]  # bare fragment continues the last call
     if key is None:
@@ -436,6 +455,8 @@ class OpenAICompatLLM:
                 continue
             try:
                 args = json.loads(s["args"]) if s["args"].strip() else {}
+                if isinstance(args, str):  # double-encoded: a JSON string that holds the JSON object
+                    args = json.loads(args)
             except json.JSONDecodeError:
                 args = {"_raw": s["args"]}
             if not isinstance(args, dict):

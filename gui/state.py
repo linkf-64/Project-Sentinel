@@ -31,6 +31,15 @@ class GuiState:
                         self.data[k] = loaded[k]
                 # chats: drop entries that are not {sid: dict}
                 self.data["chats"] = {s: v for s, v in self.data["chats"].items() if isinstance(v, dict)}
+                for sid, v in self.data["chats"].items():
+                    for key in ("mode", "model"):
+                        if key in v and not isinstance(v[key], str):
+                            log.warning("gui state: chat %s has a non-text %s; ignored", sid, key)
+                            v[key] = ""
+                bad = [n for n in self.data["tools_off"] if not isinstance(n, str)]
+                if bad:
+                    log.warning("gui state: ignored %d invalid tools_off entries", len(bad))
+                    self.data["tools_off"] = [n for n in self.data["tools_off"] if isinstance(n, str)]
             except (OSError, ValueError) as e:
                 self._backup_corrupt(e)  # never stop the app, but keep the broken file
 

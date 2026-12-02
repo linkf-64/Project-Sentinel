@@ -208,4 +208,8 @@ Voice mode needs a microphone. In push-to-talk mode, use the Mic button or a KDE
 uv run pytest -q
 ```
 
-The tests do not need Docker, the model or a microphone.
+The tests do not need Docker, the model or a microphone. The stress suites in `tests/stress/` (about 1,600 edge cases for the scope checks, the agent loop, the GUI and voice) take several minutes, so they are skipped by default. Run them before a release:
+
+```sh
+uv run pytest -q -m stress tests/stress
+```

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -328,6 +329,33 @@ class Bridge(QObject):
 
 
 # ------------------------------------------------------------------ chat widgets
+# Only runs longer than 200 characters get break points (every 100), so normal hashes, URLs and
+# payloads display unchanged. SelectableView strips the marks again when text is copied.
+_LONG_RUN_RE = re.compile(r"\S{200,}")
+_ZWSP = "\u200b"
+
+
+def _break_run(m: "re.Match[str]") -> str:
+    run = m.group(0)
+    return _ZWSP.join(run[i:i + 100] for i in range(0, len(run), 100))
+
+
+def soft_breaks(text: str) -> str:
+    """Display only: add zero-width break points inside very long unbroken runs (a 200 KB line with no
+    spaces otherwise makes Qt's word wrap crawl). The stored text is not changed."""
+    return _LONG_RUN_RE.sub(_break_run, text) if len(text) > 200 else text
+
+
+class SelectableView(QTextBrowser):
+    """Chat text view: copying never includes the display-only zero-width break marks."""
+
+    def createMimeDataFromSelection(self):  # noqa: N802 (Qt name)
+        from PySide6.QtCore import QMimeData
+        md = QMimeData()
+        md.setText(self.textCursor().selection().toPlainText().replace(_ZWSP, ""))
+        return md
+
+
 class Bubble(QFrame):
     """One chat message. Size is computed explicitly so streaming text always fits."""
     PAD_X, PAD_Y = 16, 11
@@ -337,7 +365,7 @@ class Bubble(QFrame):
         super().__init__()
         self.role = role
         self.setObjectName({"user": "bubbleUser", "error": "bubbleError"}.get(role, "bubbleAssistant"))
-        self.view = QTextBrowser()
+        self.view = SelectableView()
         self.view.setFrameShape(QFrame.NoFrame)
         self.view.setOpenExternalLinks(False)
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -389,7 +417,7 @@ class Bubble(QFrame):
         if self._typing_on and not self.raw.strip():
             self._render_typing()
             return
-        shown = self._shown_text()
+        shown = soft_breaks(self._shown_text())
         color = DANGER if self.role == "error" else TEXT
         if self.role in ("user", "error"):
             from html import escape
@@ -1717,7 +1745,7 @@ class MainWindow(QMainWindow):
             color = theme_for(info["model"])["accent"] if info.get("model") else None
             tip = r["title"]
             if info:
-                tip += f"  ·  {self.engine.model_label(info['model'])}  ·  {MODE_LABELS.get(info.get('mode'), '')}"
+                tip += f"  ·  {self.engine.model_label(info.get('model'))}  ·  {MODE_LABELS.get(info.get('mode'), '')}"
             sub = r["date"] + (f"  -  {r['snippet']}" if r.get("snippet") else "")
             it = QListWidgetItem()
             it.setData(Qt.UserRole, sid)
@@ -2418,21 +2446,29 @@ class MainWindow(QMainWindow):
         self.send_text(text)
 
     def send_text(self, text: str) -> None:
+        from gui.engine import EngineBusy
+        if self.engine.busy:
+            self.statusBar().showMessage("A reply is running. Press Stop first.", 4000)
+            return
+        self.gui_state.note_chat(self.engine.session_id, self.engine.mode, self.engine.model)
+        self._apply_tool_switches()
+        tid = self._turn_id + 1
+        try:
+            # Callbacks only emit queued signals, so the UI below is ready before any of them is handled.
+            self.engine.send(text, lambda c: self.bridge.text.emit(tid, c),
+                             lambda r: self.bridge.done.emit(tid, r))
+        except EngineBusy:
+            self.statusBar().showMessage("A reply is running. Press Stop first.", 4000)
+            return
+        except Exception as e:  # noqa: BLE001
+            self.show_error(str(e))
+            return
+        self._turn_id = tid
         self.show_welcome(False)
         self.chat.add_message("user", text)
         self._assistant = self.chat.add_message("assistant", "")
         self._assistant.set_text("")
         self._turn_text = ""
-        self.gui_state.note_chat(self.engine.session_id, self.engine.mode, self.engine.model)
-        self._apply_tool_switches()
-        self._turn_id += 1
-        tid = self._turn_id
-        try:
-            self.engine.send(text, lambda c: self.bridge.text.emit(tid, c),
-                             lambda r: self.bridge.done.emit(tid, r))
-        except Exception as e:  # noqa: BLE001
-            self.show_error(str(e))
-            return
         self.set_busy(True)
         self.refresh_sessions()  # the chat appears in the list with a spinner
         QTimer.singleShot(500, self.refresh_sessions)  # once the first prompt is saved, the new chat gets its title
@@ -2465,7 +2501,10 @@ class MainWindow(QMainWindow):
             self._assistant = None
             card = self.chat.add_tool_card(name, _compact_args(args), accent)
             card.activity_requested.connect(lambda: self._show(self.activity_dlg))
-            targets = targets_from_args(argd)
+            try:
+                targets = targets_from_args(argd)
+            except Exception:  # noqa: BLE001  (display only)
+                targets = []
             row = self.kali_panel.run_started(f"{name} → {targets[0]}" if targets else name)
             for t in targets:
                 if t in radar.blips:

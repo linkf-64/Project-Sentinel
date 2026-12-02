@@ -8,6 +8,7 @@ group, so PTT is driven by:
 """
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import sys
@@ -16,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+log = logging.getLogger(__name__)
 COMMANDS = ("toggle", "start", "stop", "kill", "ping")
 
 
@@ -80,6 +82,12 @@ class PTTServer:
                     conn.sendall((self.handle(cmd) + "\n").encode())
                 except OSError:
                     pass
+                except Exception:  # noqa: BLE001 - bad bytes or a failing callback must not end the thread
+                    log.exception("ptt command failed")
+                    try:
+                        conn.sendall(b"error\n")
+                    except OSError:
+                        pass
 
     def handle(self, cmd: str) -> str:
         with self._lock:

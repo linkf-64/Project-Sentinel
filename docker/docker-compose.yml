@@ -24,6 +24,7 @@ services:
     restart: "no"
     init: true
     mem_limit: 2g
+    pids_limit: 2048
     networks:
       sentinel-lab:
         ipv4_address: 172.30.0.5
@@ -46,7 +47,8 @@ services:
         ipv4_address: 172.30.0.2
 
   juice:
-    image: bkimminich/juice-shop
+    image: bkimminich/juice-shop:latest@sha256:877fc77b12d72b42e486eb09b6b1711cc56514306d92006b284e7e7cf076a809   # pinned 2026-12-02; update: docs/lab.md
+    pids_limit: 512
     container_name: sentinel-juice
     profiles: ["juice", "all"]
     restart: "no"
@@ -56,12 +58,15 @@ services:
         ipv4_address: 172.30.0.10
 
   dvwa:
-    image: ghcr.io/digininja/dvwa:latest   # official, maintained by the DVWA author
+    image: ghcr.io/digininja/dvwa:latest@sha256:61167ec23fbf861f7d96a7beb4be3612d043d48dbc6b239d4f90d7e8cdff8115   # official (DVWA author); pinned 2026-12-02
+    pids_limit: 512
     container_name: sentinel-dvwa
     profiles: ["dvwa", "all"]
     restart: "no"
     mem_limit: 512m
-    depends_on: [dvwa-db]
+    depends_on:
+      dvwa-db:
+        condition: service_healthy   # DVWA's first start fails if MariaDB is not ready yet
     environment:
       DB_SERVER: dvwa-db
     networks:
@@ -69,7 +74,8 @@ services:
         ipv4_address: 172.30.0.11
 
   msf2:
-    image: tleemcjr/metasploitable2
+    image: tleemcjr/metasploitable2:latest@sha256:e559450b37dccc1909eafa2df5b20bb052e1bd801246f4539a3ef183d5f7288a   # pinned 2026-12-02
+    pids_limit: 1024
     container_name: sentinel-msf2
     profiles: ["msf2", "all"]
     restart: "no"
@@ -81,7 +87,8 @@ services:
         ipv4_address: 172.30.0.12
 
   dvwa-db:                      # backing database for DVWA (starts with the dvwa profile)
-    image: mariadb:10
+    image: mariadb:10@sha256:7d829180b5b2a9ba74f6242876ab401a0d7dd338a807e522ef92bc9698760f20   # pinned 2026-12-02
+    pids_limit: 512
     container_name: sentinel-dvwa-db
     profiles: ["dvwa", "all"]
     restart: "no"
@@ -91,6 +98,11 @@ services:
       MYSQL_DATABASE: dvwa
       MYSQL_USER: dvwa
       MYSQL_PASSWORD: p@ssw0rd
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
     networks:
       sentinel-lab:
         ipv4_address: 172.30.0.13

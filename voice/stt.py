@@ -22,6 +22,8 @@ def resample(audio: np.ndarray, sr: int, target: int = TARGET_SR) -> np.ndarray:
     """Resample mono float32 audio (polyphase if scipy is present, else linear)."""
     if sr == target:
         return audio
+    if len(audio) == 0:
+        return np.zeros(0, np.float32)
     try:
         from math import gcd
 
@@ -46,7 +48,12 @@ def to_mono_float32(audio: np.ndarray) -> np.ndarray:
         a = a.mean(axis=1 if a.shape[1] <= 8 else 0)
     if a.dtype == np.int16:
         a = a.astype(np.float32) / 32768.0
-    return np.ascontiguousarray(a, dtype=np.float32)
+    elif a.dtype == np.int32:
+        a = (a.astype(np.float64) / 2147483648.0).astype(np.float32)
+    a = np.ascontiguousarray(a, dtype=np.float32)
+    if not np.isfinite(a).all():
+        a = np.nan_to_num(a, nan=0.0, posinf=0.0, neginf=0.0)
+    return a
 
 
 def resolve_device(device: str, compute_type: str) -> tuple[str, str]:

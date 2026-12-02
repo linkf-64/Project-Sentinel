@@ -11,11 +11,19 @@ from core.interfaces import ToolResult
 from .base import BaseTool, BlockedError, Plan, ToolError, schema
 
 
-def _contained(path: Path, roots: list[Path]) -> bool:
+def _fold(p: Path) -> tuple[str, ...]:
+    return tuple(x.lower() for x in p.parts)
+
+
+def _contained(path: Path, roots: list[Path], fold: bool = False) -> bool:
     rp = Path(os.path.realpath(path))
     for r in roots:
         rr = Path(os.path.realpath(r))
-        if rp == rr or rr in rp.parents:
+        if fold:   # deny lists: also match on a case-insensitive file system
+            a, b = _fold(rp), _fold(rr)
+            if a[:len(b)] == b:
+                return True
+        elif rp == rr or rr in rp.parents:
             return True
     return False
 
@@ -25,9 +33,9 @@ PREVIEW_LINES = 12
 
 def _denied(path: Path, deny: list[Path]) -> bool:
     rp = Path(os.path.realpath(path))
-    if any(part == ".git" or part.startswith(".env") for part in rp.parts):
+    if any(part.lower() == ".git" or part.lower().startswith(".env") for part in rp.parts):
         return True
-    return _contained(rp, deny)
+    return _contained(rp, deny, fold=True)
 
 
 def _preview(text: str, n: int = PREVIEW_LINES) -> str:
@@ -57,15 +65,32 @@ def check_path(cfg: dict, raw: str, roots_keys: list[str]) -> Path:
 # The safety layer and its config: Sentinel may read these but never write them (not even with confirm).
 WRITE_DENY_DEFAULT = ["scope.yaml", "config.yaml", "pyproject.toml", "uv.lock", "main.py", "core", "tools", "agent",
                       "llm", "gui", "voice", "memory", "logs", "scripts", "docker", "plugins/*.py"]
+# Always denied, whatever tools.files.write_deny says: every file load_config()/load_scope() can read.
+# (config.local.yaml is merged OVER config.yaml, so it could switch every other rule off.)
+WRITE_DENY_ALWAYS = ["config*.yaml", "config*.yml", "scope*.yaml", "scope*.yml"]
+
+
+def _norm_rel(rel: str) -> str:
+    parts = [x for x in rel.replace("\\", "/").split("/") if x not in ("", ".")]
+    return "/".join(parts).lower()
 
 
 def write_denied(cfg: dict, p: Path) -> bool:
-    patterns = cfg["tools"]["files"].get("write_deny", WRITE_DENY_DEFAULT)
+    files = cfg["tools"]["files"]
+    patterns = list(files.get("write_deny", WRITE_DENY_DEFAULT)) + WRITE_DENY_ALWAYS
+    if cfg["tools"].get("scope_file"):
+        patterns.append(str(cfg["tools"]["scope_file"]))
     try:
-        rel = Path(os.path.realpath(p)).relative_to(os.path.realpath(ROOT)).as_posix()
+        rel = _norm_rel(Path(os.path.realpath(p)).relative_to(os.path.realpath(ROOT)).as_posix())
     except ValueError:
         return False  # outside the project: the allowed-directories rule handles it
-    return any(fnmatch.fnmatch(rel, pat) or rel.startswith(pat.rstrip("/") + "/") for pat in patterns)
+    for pat in patterns:
+        pat = _norm_rel(str(pat))
+        if not pat:
+            continue
+        if fnmatch.fnmatchcase(rel, pat) or rel == pat or rel.startswith(pat + "/"):
+            return True
+    return False
 
 
 class _FileTool(BaseTool):

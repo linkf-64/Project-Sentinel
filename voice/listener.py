@@ -23,7 +23,14 @@ def _norm(t: str) -> str:
 
 def is_stop_phrase(text: str, phrases: list[str]) -> bool:
     t = " ".join(_norm(text).split())
-    return any(" ".join(_norm(p).split()) in t for p in phrases) if t else False
+    if not t:
+        return False
+    t = f" {t} "
+    for p in phrases:
+        n = " ".join(_norm(str(p)).split())
+        if n and f" {n} " in t:
+            return True
+    return False
 
 
 class Listener:
@@ -93,8 +100,7 @@ class Listener:
                 if self._ptt_start.is_set():
                     self._ptt_start.clear()
                     if rec is None:
-                        rec = [ring.snapshot()]
-                        self._ptt_stop.clear()
+                        rec = [ring.snapshot()]  # a stop already set (quick tap) is kept
                         self._speech_began()
                 if chunk is not None:
                     if rec is not None:
@@ -132,7 +138,11 @@ class Listener:
         self.last_text = None
         if self.stt is None:
             return audio
-        text = self.stt.transcribe(audio, SR)
+        try:
+            text = self.stt.transcribe(audio, SR)
+        except Exception:  # noqa: BLE001 - one bad utterance must not end the listener
+            log.exception("speech-to-text failed for one utterance; skipped")
+            return None
         self.last_text = text
         if is_stop_phrase(text, self.stop_phrases):
             log.warning("stop phrase heard: %r", text)

@@ -12,9 +12,11 @@ from collections.abc import Iterable, Iterator
 CODE_NOTICE = "I've put the command on screen."
 
 # Abbreviations after which a period never ends a sentence.
-_NEVER_END = {"e.g", "i.e", "vs", "cf", "approx", "dr", "mr", "mrs", "ms", "st",
-              "no", "fig", "inc", "ca", "al", "w/o", "viz"}
-_CAP_REQUIRED = {"etc"}  # "etc." ends a sentence only if next word is capitalized
+_NEVER_END = {"e.g", "i.e", "vs", "cf", "approx", "dr", "mr", "mrs", "ms", "w/o", "viz"}
+# These end a sentence only if the next word is capitalized ("The answer is no. The scan..."; "Fig. 3" does not).
+_CAP_REQUIRED = {"etc", "no", "st", "al", "ca", "inc", "fig"}
+_ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+_INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad]")
 
 _TERM_RE = re.compile(r"[.!?]+[\"')\]*]*(?=\s)|\n")
 _CLAUSE_RE = re.compile(r"[,;:\u2014\u2013](?=\s)|\s-\s")
@@ -29,6 +31,7 @@ FIRST_CLAUSE_MIN = 40  # first piece of a reply only: speak a clause early once 
 
 def clean_for_speech(text: str) -> str:
     """Strip markdown and make symbols speakable. Returns '' if nothing speakable."""
+    text = _INVISIBLE_RE.sub("", _ANSI_RE.sub("", text))
     lines = []
     for line in text.split("\n"):
         s = line.strip()
@@ -50,8 +53,12 @@ def clean_for_speech(text: str) -> str:
     t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)          # images -> alt
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)            # links -> text
     t = re.sub(r"`+", "", t)
-    t = re.sub(r"(\*\*|__)(.+?)\1", r"\2", t)
-    t = re.sub(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])", r"\1", t)
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)
+    # __bold__ only when it is not a single identifier such as __init__
+    t = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)",
+               lambda m: m.group(0) if re.fullmatch(r"\w+", m.group(1)) else m.group(1), t)
+    # *italic* only around words; glob stars such as *.txt stay
+    t = re.sub(r"(?<![\w*])\*(?=[^\W_])([^*]+?)(?<=[^\W_.!?,:;)])\*(?![\w*])", r"\1", t)
     t = t.replace("**", "").replace("~~", "")
     t = re.sub(r"(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)", r"\1", t)
     # speakable symbols
@@ -61,7 +68,7 @@ def clean_for_speech(text: str) -> str:
     t = re.sub(r"(?<=\d)%", " percent", t)
     t = re.sub(r"\s&\s", " and ", t)
     t = re.sub(r"\s+", " ", t).strip()
-    if not re.search(r"[A-Za-z0-9]", t):
+    if not re.search(r"[^\W_]", t):
         return ""
     return t
 
@@ -151,9 +158,15 @@ class SentenceSplitter:
             if m.group() != "\n":
                 # need the following char to be present (lookahead ensures whitespace)
                 nxt = buf[end:].lstrip()
-                if not nxt:
+                if "\n" in buf[end:len(buf) - len(nxt)]:
+                    # a line break right after the terminator decides it at once (the agent loop sends
+                    # "\n" before a tool call so the announcement is spoken while the tool runs)
+                    if _LIST_NUM_RE.match(cand.strip()):
+                        pos = end
+                        continue
+                elif not nxt:
                     break  # undecided until more text arrives
-                if self._is_false_boundary(cand, nxt):
+                elif self._is_false_boundary(cand, nxt):
                     pos = end
                     continue
             elif _LIST_NUM_RE.match(cand.strip()):

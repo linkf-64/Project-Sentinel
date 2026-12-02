@@ -183,6 +183,13 @@ if [[ $LAB == 1 ]]; then
       docker_cmd compose -f docker/docker-compose.yml up -d kali || warn "Kali start failed; continuing"
     fi
   fi
+  if systemctl is-enabled sentinel-lab-firewall.service >/dev/null 2>&1; then ok "lab -> host firewall"
+  else
+    todo "lab -> host firewall (lab boxes can reach host services on 172.30.0.1)"
+    if [[ $CHECK == 0 ]] && ask "Block the lab from reaching this host (sudo, nftables + systemd unit)?"; then
+      sudo scripts/lab_firewall.sh install || warn "lab firewall install failed; continuing"
+    fi
+  fi
 else
   echo "  skipped (--no-lab)"
 fi

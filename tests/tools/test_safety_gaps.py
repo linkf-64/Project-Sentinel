@@ -105,7 +105,7 @@ def test_authorized_domain_resolving_to_public_ip_is_out_of_scope():
     assert not s.check_target("c.juice.lab.local").in_scope      # one bad address is enough
     assert not s.check_target("http://evil.juice.lab.local/x").in_scope
     assert s.check_target("a.juice.lab.local").in_scope
-    assert s.check_target("b.juice.lab.local").in_scope          # private / non-global
+    assert not s.check_target("b.juice.lab.local").in_scope      # RFC1918 but outside the lab CIDRs: refused
 
 
 def test_authorized_domain_that_does_not_resolve_stays_in_scope():

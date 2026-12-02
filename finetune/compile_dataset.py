@@ -12,14 +12,21 @@ Sources (all must exist; see finetune/README.md):
                 because nmap_scan profiles use -T4 and the engagement rule says -T3 or slower on production.
               - uses the real Sentinel system prompt, with the lab section replaced by the ACME scope from the v2
                 scope.yaml, so the targets in the examples agree with the scope in the prompt.
-              - keeps the v2 train/valid split.
+              - keeps the v2 train/valid ratio (the rows themselves are re-split by group, see below).
             dist/general.jsonl is not used: finetune/data/sentinel/general_*.jsonl replaces it.
   general   finetune/data/sentinel/general_train.jsonl, general_eval.jsonl (already in project format).
   synthetic finetune/data/synthetic/cybersec_synthetic_sentinel.jsonl (the user's own data).
   public    finetune/data/public/offseccyber_filtered.jsonl (from finetune.filter_public).
 
 Long written rows (synthetic + public) are capped at --max-long-share of the total. HackerOne rows go first,
-then PortSwigger rows. About 10% of the synthetic and public rows go to eval (stable hash).
+then PortSwigger rows.
+
+Split: group-aware and seeded (finetune/leakage.py). Rows from one template family (same `_family`, or same prompt
+skeleton, or near-duplicate prompts) always land on the same side. Each source keeps about the eval share it had
+before (v2: its valid ratio, general: its eval ratio, others 10%).
+
+Leakage check: after the split, any eval row that has an identical skeleton or Jaccard >= 0.8 (word 3-grams) with
+a train row stops the build with an error. Use --allow-leaks to only warn. Use --dry-run to write nothing.
 """
 from __future__ import annotations
 
@@ -37,6 +44,7 @@ from pathlib import Path
 import yaml
 
 from . import cfg as ftcfg
+from . import leakage
 from .schema import Report, sentinel_tools, validate_example
 
 V2_DEFAULT = "finetune/outputs/public/sentinel-v2-zip/sentinel-dataset"
@@ -265,22 +273,33 @@ def run(a: argparse.Namespace) -> int:
 
     stats: Counter[str] = Counter()
     valid_users = {_user(r).strip() for r in _load(need["v2 valid split"])}
-    train, evals = [], []
+    pool: list[dict] = []
+    legacy_eval: Counter[str] = Counter()  # rows each source had in eval under the old split (sets the eval size)
+    legacy_all: Counter[str] = Counter()
+
+    def add(ex: dict, was_eval: bool) -> None:
+        lab = leakage.source_label(ex)
+        legacy_all[lab] += 1
+        legacy_eval[lab] += was_eval
+        pool.append(ex)
+
     for key in ("v2 tool calls", "v2 short answers", "v2 refusals"):
         for row in _load(need[key]):
             ex = convert_v2(row, system, tools, scope, stats)
-            (evals if _user(ex).strip() in valid_users else train).append(ex)
-    train += _load(need["general train"])
-    evals += _load(need["general eval"])
+            add(ex, _user(ex).strip() in valid_users)
+    for ex in _load(need["general train"]):
+        add(ex, False)
+    for ex in _load(need["general eval"]):
+        add(ex, True)
     if a.audit:
         ap = Path(a.audit)
         if not ap.is_file():
             print(f"error: --audit file {ap} not found. Run finetune.convert_audit first.", file=sys.stderr)
             return 1
         for ex in _load(ap):
-            (evals if _is_eval(ex) else train).append(ex)
+            add(ex, _is_eval(ex))
         print(f"added {ap.name}: real tool runs from the audit log")
-    short_n = len(train) + len(evals)
+    short_n = len(pool)
 
     synthetic = _load(need["synthetic"])
     public = _load(need["public"])
@@ -291,28 +310,45 @@ def run(a: argparse.Namespace) -> int:
                                hashlib.sha256(_user(e).encode()).hexdigest()))
     dropped_public = public[room:]
     public = public[:room]
-    for ex in synthetic + public:
-        (evals if _is_eval(ex) else train).append(ex)
+    pool += synthetic + public
 
-    # validate, dedupe across everything
-    rep, seen, dups = Report(), set(), 0
-    final = {"train": [], "eval": []}
-    for split, rows in (("eval", evals), ("train", train)):  # eval first, so a duplicate stays in eval
-        for i, ex in enumerate(rows, 1):
-            k = _user(ex).strip().lower()
-            if k in seen:
-                dups += 1
-                continue
-            seen.add(k)
-            validate_example(ex, rep, prefix=f"{split} row {i} ({ex.get('_source')}): ")
-            final[split].append(ex)
+    # exact duplicates out first (same prompt text), then validate
+    rep, seen, dups, rows = Report(), set(), 0, []
+    for ex in pool:
+        k = _user(ex).strip().lower()
+        if k in seen:
+            dups += 1
+            continue
+        seen.add(k)
+        rows.append(ex)
+    for i, ex in enumerate(rows, 1):
+        validate_example(ex, rep, prefix=f"row {i} ({ex.get('_source')}): ")
     if rep.errors:
         print("error: rows fail validation:\n  " + "\n  ".join(rep.errors[:20]), file=sys.stderr)
         return 1
 
+    # group-aware, seeded split: the eval share of each source follows the old split
+    def share_of(label: str) -> float:
+        return legacy_eval[label] / legacy_all[label] if legacy_all[label] else 0.10  # long rows: 10%
+    train_rows, eval_rows = leakage.group_split(rows, leakage.source_label, share_of, seed=a.seed)
+    final = {"train": train_rows, "eval": eval_rows}
+    n_groups = len(leakage.build_groups(rows))
+
+    leaks = leakage.find_leaks(final["train"], final["eval"])
+    if leaks:
+        msg = (f"{len(leaks)} of {len(final['eval'])} eval rows leak from train (identical skeleton or "
+               f"Jaccard >= {leakage.THRESHOLD} on word 3-grams):\n"
+               + leakage.format_leaks(leaks, final["train"], final["eval"]))
+        if not a.allow_leaks:
+            print(f"error: {msg}\nFix the data, or use --allow-leaks to build anyway.", file=sys.stderr)
+            return 1
+        print(f"warning: {msg}", file=sys.stderr)
+    print(f"leakage check: {len(leaks)} leaking eval rows of {len(final['eval'])} ({n_groups} groups, seed {a.seed})")
+
     out = Path(a.out)
-    _write(out / "train.jsonl", final["train"])
-    _write(out / "eval.jsonl", final["eval"])
+    if not a.dry_run:
+        _write(out / "train.jsonl", final["train"])
+        _write(out / "eval.jsonl", final["eval"])
 
     def src(ex):
         s = ex.get("_source", "?")
@@ -332,11 +368,15 @@ def run(a: argparse.Namespace) -> int:
     lines += [f"| {k} | {v} |" for k, v in sorted(stats.items())]
     lines += ["", "A call that became `kali_shell` keeps its original command. Production nmap scans stay "
               "`kali_shell` because `nmap_scan` always uses -T4.", ""]
-    (out / "MANIFEST.md").write_text("\n".join(lines), encoding="utf-8")
+    if not a.dry_run:
+        (out / "MANIFEST.md").write_text("\n".join(lines), encoding="utf-8")
 
     print("\n".join(lines))
     if rep.warnings:
         print(f"{len(rep.warnings)} warning(s), first: {rep.warnings[0]}")
+    if a.dry_run:
+        print("dry run: nothing written")
+        return 0
     if a.install:
         for name in ("train.jsonl", "eval.jsonl"):
             dst = data_dir / name
@@ -360,6 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", default=f"{data_dir}/final")
     ap.add_argument("--max-long-share", type=float, default=0.5,
                     help="max share of long written rows (synthetic + public); 1 = no cap")
+    ap.add_argument("--seed", type=int, default=0, help="seed for the group split (same seed, same split)")
+    ap.add_argument("--allow-leaks", action="store_true", help="only warn when an eval row leaks from train")
+    ap.add_argument("--dry-run", action="store_true", help="build and check everything, write nothing")
     ap.add_argument("--install", action="store_true", help="copy the result to the training paths in config.yaml")
     return ap
 

@@ -39,14 +39,30 @@ import yaml
 from core.config import ROOT
 from core.interfaces import ToolResult
 
-from .cmdscan import INTERPRETERS, SHELLS, base as _base, unwrap
-from .base import BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, run_process, schema
+from .cmdscan import NET_PROGS, WRAPPERS, base as _base, is_net_prog, unwrap
+from .base import (BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, netscan, run_process,
+                   schema)
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 RISKS = ("read", "write", "network_active", "destructive")
 DEFAULTS = {"enabled": True, "dir": "plugins", "allow_python": True}
-_BAD_PROGS = SHELLS | INTERPRETERS | {"eval", "env", "exec", "xargs"}
+# A YAML plugin may run ONLY these programs (after unwrapping sudo/env/timeout...). It is an allowlist because a
+# blocklist of shells/interpreters misses wrappers and tools that run commands (taskset, flock, su, watch, script,
+# find -exec, sed -e, tar --checkpoint-action, git -c, ssh host cmd, docker exec, vim -c, make, ...).
+# Not allowed on purpose: shells, interpreters, ssh/scp/sftp/nc/ncat/socat/msfconsole (run commands), find, xargs,
+# sed, awk, tar, git, docker, make, editors. Need one of them? Write a Python plugin.
+_PLUGIN_NET_DENY = {"ssh", "scp", "sftp", "nc", "ncat", "netcat", "socat", "msfconsole", "evil-winrm", "ftp", "telnet",
+                    "rsync", "mount", "git", "sshfs", "ettercap", "responder", "vncviewer", "remmina"}
+_PLUGIN_TEXT_PROGS = {
+    "grep", "egrep", "fgrep", "jq", "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "ls", "file", "stat",
+    "df", "du", "free", "uname", "uptime", "whoami", "id", "date", "hostname", "ps", "lsblk", "lscpu", "lsusb",
+    "lspci", "journalctl", "systemctl", "dmesg", "echo", "printf", "pwd", "which", "readlink", "basename",
+    "dirname", "sha256sum", "md5sum", "base64", "xxd", "strings", "searchsploit", "john", "hashcat", "whatweb",
+    "wafw00f", "nuclei", "httpx", "ss", "ip",
+    "rm",   # destructive risk is decided by the safety gate (confirmation), not by the validator
+}
+PLUGIN_ALLOWED_PROGS = (set(NET_PROGS) - _PLUGIN_NET_DENY) | _PLUGIN_TEXT_PROGS
 _errors: list[str] = []
 
 
@@ -66,15 +82,22 @@ def _argv(cmd: Any, src: str) -> list[str]:
     cmd = [str(c) for c in cmd]
     if PARAM_RE.search(cmd[0]):
         raise ValueError(f"{src}: the program name (first command item) cannot be a parameter")
-    # the real program (after sudo/env/timeout...) must be fixed and must not be a shell or interpreter:
-    # a model-editable YAML plugin would otherwise be a way to run arbitrary code
+    # every word before the real program must be a known wrapper (sudo, env, timeout...); the real program must
+    # be fixed, and must be on the allowlist
     i = unwrap(cmd)
-    prog = cmd[i] if i < len(cmd) else cmd[0]
-    if PARAM_RE.search(prog):
+    if i >= len(cmd):
+        raise ValueError(f"{src}: the command has no program")
+    prog = cmd[i]
+    if PARAM_RE.search(prog) or any(PARAM_RE.search(w) for w in cmd[:i]):
         raise ValueError(f"{src}: the program name (first command item) cannot be a parameter")
     b = _base(prog)
-    if b in _BAD_PROGS or b.startswith(("python", "pypy")) or b in ("env", "eval") or _base(cmd[0]) in ("env", "eval"):
-        raise ValueError(f"{src}: a plugin cannot run a shell or interpreter ({b}); use a Python plugin instead")
+    if b in ("env", "eval", "exec"):
+        raise ValueError(f"{src}: a plugin cannot use {b}; use a Python plugin instead")
+    if "/" in prog and not prog.startswith(("/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/local/bin/")):
+        raise ValueError(f"{src}: the program {prog!r} must be a plain name or a system path")
+    if b not in PLUGIN_ALLOWED_PROGS and not b.startswith("impacket-"):
+        raise ValueError(f"{src}: {b!r} is not on the plugin allowlist (tools/plugins.py PLUGIN_ALLOWED_PROGS). "
+                         "A plugin may only run known non-interpreter tools; use a Python plugin for anything else")
     return cmd
 
 
@@ -209,10 +232,20 @@ class CommandPlugin(BaseTool):
             argv.append(PARAM_RE.sub(lambda m: vals.get(m.group(1)) or "", item))
         targets = [vals[p] for p, ps in params.items() if ps.get("target") and vals.get(p)]
         shown = shlex.join(argv)
+        confirm = ""
+        fixed = [w for w in argv]
+        if is_net_prog(fixed[unwrap(fixed)] if unwrap(fixed) < len(fixed) else ""):
+            # a network program: every parameter value can reach it, flagged `target` or not
+            found, unchecked = netscan(shown)
+            targets += [t for t in found if t not in targets]
+            if unchecked and not any(ps.get("target") for ps in params.values()):
+                confirm = ("Sentinel could not check every target of this plugin command against scope.yaml:\n  "
+                           + shown)
         run_argv = kali_argv(self.cfg, shown) if act["run_on"] == "kali" else argv
         self._max_lines = int(act["max_lines"] or 0)
         return Plan(targets=targets, destructive=self.risk == "destructive" or is_destructive(shown),
-                    exploit=is_exploit(shown), command=shown, argv=run_argv, timeout=self.timeout)
+                    exploit=is_exploit(shown), command=shown, argv=run_argv, timeout=self.timeout,
+                    confirm=confirm)
 
     _max_lines = 0
     def run(self, **kw):

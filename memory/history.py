@@ -13,6 +13,13 @@ from typing import Any
 from core.config import load_config, resolve
 
 
+def clean_text(s: Any) -> Any:
+    """Make a string storable: lone surrogates (os.fsdecode output) become '?'. Non-strings pass through."""
+    if isinstance(s, str):
+        return s.encode("utf-8", errors="replace").decode("utf-8")
+    return s
+
+
 class History:
     def __init__(self, db_path: str | Path | None = None, cfg: dict | None = None):
         if db_path is None:
@@ -21,7 +28,7 @@ class History:
         if str(db_path) != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._db = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
         self._db.row_factory = sqlite3.Row
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -76,6 +83,7 @@ class History:
 
     def append(self, session_id: str, message: dict[str, Any]) -> None:
         tc = message.get("tool_calls")
+        content = clean_text(message.get("content"))
         with self._lock:
             self._db.execute(
                 "INSERT INTO messages(session_id, role, content, tool_calls, tool_call_id,"
@@ -83,17 +91,17 @@ class History:
                 (
                     session_id,
                     message["role"],
-                    message.get("content"),
-                    json.dumps(tc) if tc else None,
-                    message.get("tool_call_id"),
-                    message.get("name"),
+                    content,
+                    clean_text(json.dumps(tc)) if tc else None,
+                    clean_text(message.get("tool_call_id")),
+                    clean_text(message.get("name")),
                     time.time(),
                 ),
             )
             if message["role"] == "user":
                 self._db.execute(
                     "UPDATE sessions SET title=? WHERE id=? AND title IS NULL",
-                    ((message.get("content") or "")[:60], session_id),
+                    ((content or "")[:60], session_id),
                 )
             self._db.commit()
 
@@ -116,7 +124,12 @@ class History:
                 + (" LIMIT ?" if limit else ""),
                 (session_id, limit) if limit else (session_id,),
             ).fetchall()
-        return [self._to_msg(r) for r in reversed(rows)]
+        msgs = [self._to_msg(r) for r in reversed(rows)]
+        if limit:
+            # the cut may fall inside a tool group: drop tool results whose assistant tool_calls were cut off
+            while msgs and msgs[0]["role"] == "tool":
+                msgs.pop(0)
+        return msgs
 
     def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:

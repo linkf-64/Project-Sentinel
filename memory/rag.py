@@ -171,7 +171,8 @@ class NotesIndex:
     def reindex(self, full: bool = False) -> dict[str, int]:
         with self._lock:
             files = self._scan()
-            stats: dict = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0, "empty": 0, "chunks": 0}
+            stats: dict = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0, "empty": 0, "chunks": 0,
+                           "skipped": 0}
             old_model = self._read_meta().get("embedding_model")
             if not full and self._table() is not None and old_model and old_model != self.model_name:
                 msg = (f"embedding model changed ({old_model} -> {self.model_name}): "
@@ -181,9 +182,18 @@ class NotesIndex:
                 full = True
             known = {} if full else self._indexed()
             rows: list[dict] = []
+            vanished: list[str] = []
             to_delete: list[str] = []
             for rel, p in files.items():
-                data = p.read_bytes()
+                try:
+                    rel.encode("utf-8")  # a surrogateescape file name cannot be stored in the index
+                    data = p.read_bytes()
+                except (OSError, UnicodeError) as e:
+                    log.warning("notes index: skipping %r: %s", rel, e)
+                    stats["skipped"] += 1
+                    if isinstance(e, FileNotFoundError):
+                        vanished.append(rel)
+                    continue
                 h = hashlib.sha256(data).hexdigest()
                 if known.get(rel) == h:
                     stats["unchanged"] += 1
@@ -199,11 +209,14 @@ class NotesIndex:
                 if not chunks:
                     continue
                 vecs = self._embed([(c.heading + "\n" if c.heading else "") + c.text for c in chunks])
-                mtime = p.stat().st_mtime
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
                 for c, v in zip(chunks, vecs):
                     rows.append(dict(vector=v.tolist(), path=rel, heading=c.heading, start=c.start,
                                      end=c.end, text=c.text, mtime=mtime, hash=h))
-            gone = [r for r in known if r not in files]
+            gone = [r for r in known if r not in files or r in vanished]
             stats["removed"] = len(gone)
             to_delete += gone
             # Everything is embedded by now; only now touch the stored index.

@@ -61,7 +61,51 @@ def announces_action(text: str) -> bool:
 def is_context_overflow(e: BaseException) -> bool:
     """The model server refused the request because it is longer than the model's context window."""
     msg = str(e).lower()
+    if "deadline" in msg or "cancel" in msg or "timed out" in msg:
+        return False  # a Go/Ollama timeout ("context deadline exceeded") or a cancelled request
+    if "prompt is too long" in msg or "input is too long" in msg:
+        return True
     return "context" in msg and any(w in msg for w in ("exceed", "too long", "maximum context", "context length"))
+
+
+def clean_text(s: Any) -> Any:
+    """Lone surrogates (os.fsdecode output) cannot be encoded to UTF-8 (SQLite, JSON over HTTP): use '?'."""
+    return s.encode("utf-8", errors="replace").decode("utf-8") if isinstance(s, str) else s
+
+
+INTERRUPTED = "interrupted"
+
+
+def sanitize_history(msgs: list[dict]) -> list[dict]:
+    """Make a stored history valid for the model API: answer every assistant tool_call that has no result
+    ("interrupted"), drop tool messages that have no matching tool_call, and drop a leading fallback
+    "Tool result for" message. Returns a new list."""
+    out: list[dict] = []
+    i, n = 0, len(msgs)
+    while i < n:
+        m = msgs[i]
+        role = m.get("role")
+        if role == "tool":
+            i += 1  # orphan: no assistant tool_calls directly before it
+            continue
+        if role == "user" and not out and str(m.get("content") or "").startswith("Tool result for "):
+            i += 1
+            continue
+        out.append(m)
+        i += 1
+        if role == "assistant" and m.get("tool_calls"):
+            ids = [c.get("id") for c in m["tool_calls"]]
+            seen: set = set()
+            while i < n and msgs[i].get("role") == "tool":
+                t = msgs[i]
+                if t.get("tool_call_id") in ids and t.get("tool_call_id") not in seen:
+                    seen.add(t["tool_call_id"])
+                    out.append(t)
+                i += 1
+            for cid in ids:
+                if cid not in seen:
+                    out.append({"role": "tool", "tool_call_id": cid, "content": INTERRUPTED})
+    return out
 
 
 _POLL_S = 0.1
@@ -134,7 +178,8 @@ class Agent:
         if self.fallback and self.schemas:
             sp = with_tools(sp, self.schemas)
         self.system = {"role": "system", "content": sp}
-        self.messages: list[dict] = list(history) if history else []
+        self.messages: list[dict] = sanitize_history(history) if history else []
+        self.cut_current = False  # the current user message was cut to fit the context window
         self._summaries: list[str] = []
         self.turn: dict[str, Any] = {}   # per-question overrides (auto effort); see set_turn
 
@@ -177,7 +222,7 @@ class Agent:
 
     # ------------------------------------------------------------ tools
     def _format_result(self, res: ToolResult) -> str:
-        out = res.output or ""
+        out = clean_text(res.output or "")
         if len(out) > self.max_chars:
             out = out[: self.max_chars] + f"\n...[truncated {len(res.output) - self.max_chars} chars]"
         parts = [f"ok: {res.ok}"]
@@ -186,7 +231,7 @@ class Agent:
         if res.needs_confirmation:
             parts.append("NEEDS_CONFIRMATION: the action is paused until the user confirms. Tell the user.")
         if res.summary:
-            parts.append(f"summary: {res.summary}")
+            parts.append(f"summary: {clean_text(res.summary)}")
         if out:
             parts.append(f"output:\n{out}")
         return "\n".join(parts)
@@ -248,6 +293,27 @@ class Agent:
             if is_result and isinstance(c, str) and len(c) > n:
                 self.messages[i] = {**m, "content": c[:n] + f"\n...[cut {len(c) - n} chars to fit the context]"}
 
+    CUT_HEAD, CUT_TAIL = 6000, 2000
+
+    def _cut_current(self) -> bool:
+        """Cut the current user message to head + tail (the stored message too, so later turns fit).
+        Returns True if it cut something."""
+        i = self._turn_start
+        if not isinstance(i, int) or not (0 <= i < len(self.messages)) or self.messages[i].get("role") != "user":
+            i = next((k for k in range(len(self.messages) - 1, -1, -1) if self.messages[k].get("role") == "user"
+                      and not str(self.messages[k].get("content") or "").startswith(
+                          (SUMMARY_TAG, "Tool result for ", "[system note]"))), None)
+        if i is None:
+            return False
+        c = self.messages[i].get("content")
+        if not isinstance(c, str) or len(c) <= self.CUT_HEAD + self.CUT_TAIL + 200:
+            return False
+        n = len(c) - self.CUT_HEAD - self.CUT_TAIL
+        self.messages[i] = {**self.messages[i], "content": (
+            c[: self.CUT_HEAD] + f"\n[... {n} chars cut to fit the model's context ...]\n" + c[-self.CUT_TAIL:])}
+        self.cut_current = True
+        return True
+
     def _summarize(self, msgs: list[dict], keep_all: bool = False) -> str:
         lines = []
         for m in msgs:
@@ -301,10 +367,11 @@ class Agent:
             cancel: threading.Event | None = None) -> str:
         cancelled = lambda: cancel is not None and cancel.is_set()  # noqa: E731
         self._turn_start = len(self.messages)
+        self.cut_current = False
         self.messages.append({"role": "user", "content": user_text})
         spoken: list[str] = []
         self._summaries = []
-        ran_tools = nudged = capped = act_nudged = shrunk = False
+        ran_tools = nudged = capped = act_nudged = shrunk = cut = False
         rounds = 0
         tool_rounds = int(self.turn.get("tool_rounds", self.tool_rounds) or 0)
         max_steps = int(self.turn.get("max_steps", self.max_steps) or self.max_steps)
@@ -344,11 +411,22 @@ class Agent:
                     return "".join(spoken)
             except Exception as e:
                 # The request no longer fits the model's context: shorten the history once and retry.
-                if shrunk or text or calls or not is_context_overflow(e):
+                # If the history is already small, the current message itself is too long: cut it once.
+                if text or calls or not is_context_overflow(e):
+                    if text.strip():  # the user saw this text: keep it, marked, so the model knows it said it
+                        self.messages.append({"role": "assistant", "content": f"{text} [interrupted]"})
                     raise
-                shrunk = True
-                self.shrink()
-                continue
+                if not shrunk:
+                    shrunk = True
+                    self.shrink()
+                    continue
+                if not cut and self._cut_current():
+                    cut = True
+                    note = "Your message was too long for the model, so I read only the start and the end of it.\n"
+                    spoken.append(note)
+                    on_text(note)
+                    continue
+                raise
 
             if calls and capped:
                 calls = []  # the model asked for a tool after the budget: ignore it (json_fallback text calls)
@@ -380,12 +458,20 @@ class Agent:
             rounds += 1
 
             self._append_calls(text, calls)
-            for i, call in enumerate(calls):
-                if cancelled():
-                    for rest in calls[i:]:
-                        self._append_result(rest, "cancelled by user")
-                    return "".join(spoken)
-                self._append_result(call, self._execute(call))
+            answered = 0
+            try:
+                for i, call in enumerate(calls):
+                    if cancelled():
+                        for rest in calls[i:]:
+                            self._append_result(rest, "cancelled by user")
+                        answered = len(calls)
+                        return "".join(spoken)
+                    self._append_result(call, self._execute(call))
+                    answered = i + 1
+            finally:
+                # KeyboardInterrupt / SystemExit inside a tool: every call still gets an answer
+                for rest in calls[answered:]:
+                    self._append_result(rest, INTERRUPTED)
 
         self.messages.append({"role": "assistant", "content": MAX_STEPS_MSG})
         spoken.append(MAX_STEPS_MSG)
@@ -404,6 +490,7 @@ class Agent:
                            for c in calls]})
 
     def _append_result(self, call: dict, content: str) -> None:
+        content = clean_text(content)
         if self.fallback:
             self.messages.append({"role": "user", "content": f"Tool result for {call['name']}:\n{content}"})
         else:

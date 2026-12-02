@@ -20,7 +20,10 @@ def _host(value: str) -> str:
     if not v:
         return ""
     if "://" in v:
-        return urlparse(v).hostname or ""
+        try:
+            return urlparse(v).hostname or ""
+        except ValueError:  # e.g. "http://[::1"
+            return ""
     v = v.split("/", 1)[0] if not re.match(r"^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$", v) else v
     if v.count(":") == 1:  # host:port
         v = v.split(":", 1)[0]

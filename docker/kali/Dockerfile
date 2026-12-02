@@ -1,3 +1,4 @@
+# Not pinned on purpose: Kali is a rolling release and apt installs current packages anyway.
 FROM kalilinux/kali-rolling
 
 ENV DEBIAN_FRONTEND=noninteractive

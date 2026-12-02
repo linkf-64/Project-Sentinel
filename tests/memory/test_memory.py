@@ -116,7 +116,8 @@ def test_history_roundtrip(tmp_path):
         h.append(sid, m)
     got = h.load(sid)
     assert got == msgs
-    assert h.load(sid, limit=2) == msgs[2:]
+    # limit=2 would start with the tool result (its tool_calls are cut): that orphan is dropped
+    assert h.load(sid, limit=2) == msgs[3:]
     ls = h.list_sessions()
     assert ls[0]["id"] == sid and ls[0]["n"] == 4 and ls[0]["title"].startswith("scan")
     assert h.search("port open")[0]["session_id"] == sid

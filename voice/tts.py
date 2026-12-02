@@ -111,8 +111,8 @@ class _BaseTTS:
         for target, args in ((self._feed, (s, text_chunks)), (self._synth_worker, (s,)),
                              (self._play_worker, (s,))):
             th = threading.Thread(target=target, args=args, daemon=True)
-            s.threads.append(th)
             th.start()
+            s.threads.append(th)
         s.done.wait()
         self.last_timing = {
             "first_token": s.t_first_token,
@@ -139,8 +139,8 @@ class _BaseTTS:
             except queue.Empty:
                 pass
         s.done.set()
-        for th in s.threads:
-            if th is not threading.current_thread():
+        for th in list(s.threads):
+            if th is not threading.current_thread() and th.is_alive():
                 th.join(timeout=0.02)
 
     # -- workers ----------------------------------------------------------
@@ -160,6 +160,12 @@ class _BaseTTS:
                     return
         except Exception:
             log.exception("TTS feed thread failed")
+            try:
+                for sent in sp.flush():
+                    if not _put(s.sent_q, sent, s.stop):
+                        return
+            except Exception:  # noqa: BLE001
+                log.exception("TTS feed flush failed")
         finally:
             _put(s.sent_q, _END, s.stop)
 
@@ -172,9 +178,12 @@ class _BaseTTS:
                     continue
                 if sent is _END:
                     break
-                for audio, sr in self._synth(sent):
-                    if s.stop.is_set() or not _put(s.audio_q, (audio, sr), s.stop):
-                        return
+                try:
+                    for audio, sr in self._synth(sent):
+                        if s.stop.is_set() or not _put(s.audio_q, (audio, sr), s.stop):
+                            return
+                except Exception:  # noqa: BLE001 - skip this sentence, keep speaking the rest
+                    log.exception("TTS synthesis failed for one sentence; skipped")
         except Exception:
             log.exception("TTS synthesis thread failed (no audio for this turn)")
         finally:

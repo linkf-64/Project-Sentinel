@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import queue
 import signal
 import sys
@@ -27,6 +28,7 @@ from memory.tools import SearchNotesTool
 from tools import registry
 
 console = Console()
+log = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------ confirmers
@@ -99,8 +101,13 @@ class Session:
         except Exception as e:  # LLM server down, timeout, bad response: report, keep the session alive
             from agent.loop import is_context_overflow
             if is_context_overflow(e):
-                msg = (" Sorry, the language model failed: this chat is too long for the model's context "
-                       "window. Start a new chat.")
+                if getattr(self.agent, "cut_current", False):
+                    n = (self.cfg.get("llm") or {}).get("num_ctx") or 8192
+                    msg = (f" Sorry, this message is too long for the model's context window (about {n} "
+                           "tokens max). Shorten it or attach less text.")
+                else:
+                    msg = (" Sorry, the language model failed: this chat is too long for the model's context "
+                           "window. Start a new chat.")
             else:
                 msg = f" Sorry, the language model failed: {type(e).__name__}. Check that the model server is running."
             on_text(msg)
@@ -113,7 +120,10 @@ class Session:
             # still points at this question, `start` may not
             ts = getattr(self.agent, "_turn_start", None)
             for m in self.agent.messages[ts if isinstance(ts, int) else start:]:
-                self.history.append(self.sid, m)
+                try:  # one bad message (locked DB, bad text) must not lose the rest or the answer
+                    self.history.append(self.sid, m)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("history: could not store a %s message: %s: %s", m.get("role"), type(e).__name__, e)
 
     def stop(self) -> None:
         """Kill switch: stop generation and any running tool."""

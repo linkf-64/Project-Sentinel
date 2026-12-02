@@ -77,9 +77,14 @@ _HIGH = re.compile(
     r"compare|pros and cons|trade-?offs?|plan( out)?|strategy|methodology|attack path|"
     r"write (a |an |me |the )?(\w+ ){0,3}(script|code|program|function|report|exploit|payload|poc|tool|class|parser)|"
     r"debug|fix (this|my|the) (code|script|error|bug)|refactor|analy[sz]e|review (this|my)|design|"
-    r"privilege escalation|privesc|pivot|lateral movement|full (pentest|assessment|report))", re.I)
+    r"privilege escalation|privesc|pivot|lateral movement|full (pentest|assessment|report))\b", re.I)
 _LOW = re.compile(r"^(what|which) (port|tcp port|udp port)\b|^what does \S+ stand for|^(define|spell) \S+$|"
                   r"^what is the (default )?port", re.I)
+# "Explain Kerberoasting", "What is SQL injection?": a short question that still needs a real answer
+_CONCEPT = re.compile(r"^(explain|describe|what is|what's|what are|how does|how do|how is|why)\b", re.I)
+# a short command that makes the assistant call tools ("scan 10.0.0.5", "nmap -sV host")
+_COMMAND = re.compile(r"^(please\s+)?(scan|enumerate|run|check|read|write|search|find|list|nmap|ping|probe|test|"
+                      r"fetch|open|show|dump|crack|brute|gobuster|ffuf|nikto|sqlmap|whatweb|curl|cat|ls)\b", re.I)
 _MATH = re.compile(r"\d\s*[-+*/^x×]\s*\d|\d+\s*(red|blue|balls?|cards?|dice|coins?)\b", re.I)
 
 
@@ -96,7 +101,11 @@ def classify(text: str) -> str:
         return "medium"
     if "```" in text or _HIGH.search(t) or _MATH.search(t) or t.count("?") >= 2 or len(t) > 220:
         return "high"
-    if _GREETING.match(t) or _LOW.search(t) or (words <= 4 and "?" not in t[:-1]):
+    if _GREETING.match(t) or _LOW.search(t):
+        return "low"
+    if _CONCEPT.match(t) or _COMMAND.match(t):
+        return "medium"
+    if words <= 4 and "?" not in t[:-1]:
         return "low"
     return "medium"
 
