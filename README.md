@@ -9,6 +9,39 @@ Sentinel is a local, voice-driven security assistant. It operates offline on you
 
 Every network action goes through `scope.yaml`. Every action goes into `logs/audit.jsonl`.
 
+## Models and Hugging Face
+
+The app and the fine-tuned models are also on Hugging Face: [linkf-64/sentinel](https://huggingface.co/linkf-64/sentinel).
+
+| File | Ollama name | Size | Description |
+|---|---|---|---|
+| [`gguf/sentinel-ft.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft.gguf) | `sentinel-ft` | 5.7 GB | Sentinel fine-tune of Qwen3.5 9B |
+| [`gguf/sentinel-ft-heretic.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft-heretic.gguf) | `sentinel-ft-heretic` | 5.7 GB | The same fine-tune, abliterated (Heretic) |
+
+To use a model with Ollama:
+
+1. Download the GGUF file:
+
+   ```sh
+   hf download linkf-64/sentinel gguf/sentinel-ft.gguf --local-dir .
+   ```
+
+2. Open `data/ollama/sentinel-ft.Modelfile`. Change its `FROM` line to the path of the GGUF file:
+
+   ```
+   FROM ./gguf/sentinel-ft.gguf
+   ```
+
+3. Make the Ollama model:
+
+   ```sh
+   ollama create sentinel-ft -f data/ollama/sentinel-ft.Modelfile
+   ```
+
+For the Heretic model, use `sentinel-ft-heretic` in place of `sentinel-ft` in each step.
+
+**NOTE:** The choice of model has no effect on the tool checks. The scope check, the confirmations and the audit log apply to every model.
+
 ## Requirements
 
 | Item | Minimum |
