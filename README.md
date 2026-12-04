@@ -1,4 +1,4 @@
-# Sentinel
+# Project: Sentinel v1.0
 
 Sentinel is a local, voice-driven security assistant. It operates offline on your computer.
 
