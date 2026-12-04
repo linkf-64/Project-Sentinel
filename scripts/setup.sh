@@ -300,9 +300,9 @@ done
 
 # ---------------------------------------------------------------- LLM
 # The Sentinel fine-tunes are not in the Ollama registry. They are GGUF files on Hugging Face:
-# https://huggingface.co/linkf-64/sentinel (gguf/). The script downloads one, checks its sha256,
+# https://huggingface.co/linkf-64/Project-Sentinel (gguf/). The script downloads one, checks its sha256,
 # and makes the Ollama model from the Modelfile in data/ollama/.
-HF_REPO="https://huggingface.co/linkf-64/sentinel/resolve/main/gguf"
+HF_REPO="https://huggingface.co/linkf-64/Project-Sentinel/resolve/main/gguf"
 declare -A HF_SHA=(
   [sentinel-ft]=c2cb9ab8e04bf637144f5274913400f1ab1a8fbe58861727190d3b7f103bb76d
   [sentinel-ft-heretic]=7fb9f651a38719492feb930edc059ae84bce2d043294f101b03c0395bf58065a

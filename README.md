@@ -11,12 +11,12 @@ Every network action goes through `scope.yaml`. Every action goes into `logs/aud
 
 ## Models and Hugging Face
 
-The app and the fine-tuned models are also on Hugging Face: [linkf-64/sentinel](https://huggingface.co/linkf-64/sentinel).
+The app and the fine-tuned models are also on Hugging Face: [linkf-64/Project-Sentinel](https://huggingface.co/linkf-64/Project-Sentinel).
 
 | File | Ollama name | Size | Description |
 |---|---|---|---|
-| [`gguf/sentinel-ft.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft.gguf) | `sentinel-ft` | 5.7 GB | Sentinel fine-tune of Qwen3.5 9B |
-| [`gguf/sentinel-ft-heretic.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft-heretic.gguf) | `sentinel-ft-heretic` | 5.7 GB | The same fine-tune, abliterated (Heretic) |
+| [`gguf/sentinel-ft.gguf`](https://huggingface.co/linkf-64/Project-Sentinel/blob/main/gguf/sentinel-ft.gguf) | `sentinel-ft` | 5.7 GB | Sentinel fine-tune of Qwen3.5 9B |
+| [`gguf/sentinel-ft-heretic.gguf`](https://huggingface.co/linkf-64/Project-Sentinel/blob/main/gguf/sentinel-ft-heretic.gguf) | `sentinel-ft-heretic` | 5.7 GB | The same fine-tune, abliterated (Heretic) |
 
 `./scripts/setup.sh` downloads both models, checks their SHA-256 and makes the Ollama models. You do not need the steps below unless you want to do it by hand.
 
@@ -25,7 +25,7 @@ To load a model into Ollama by hand:
 1. Download the GGUF file:
 
    ```sh
-   hf download linkf-64/sentinel gguf/sentinel-ft.gguf --local-dir .
+   hf download linkf-64/Project-Sentinel gguf/sentinel-ft.gguf --local-dir .
    ```
 
 2. Open `data/ollama/sentinel-ft.Modelfile`. Change its `FROM` line to the path of the GGUF file:
@@ -133,7 +133,7 @@ On Windows, Sentinel runs in Ubuntu inside WSL2. Windows shows the Sentinel wind
 5. Open Ubuntu again. Get Sentinel and do the setup script:
 
    ```sh
-   git clone https://github.com/linkf-64/sentinel.git ~/sentinel
+   git clone https://github.com/linkf-64/Project-Sentinel.git ~/sentinel
    cd ~/sentinel
    ./scripts/setup.sh
    ```
