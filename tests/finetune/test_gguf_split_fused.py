@@ -1,7 +1,9 @@
-import gguf
 import numpy as np
+import pytest
 
-from finetune.gguf_split_fused import split_file
+gguf = pytest.importorskip("gguf", reason="needs the finetune group: uv sync --group finetune")
+
+from finetune.gguf_split_fused import split_file  # noqa: E402
 
 
 def _write_fused(path, inner=8, rank=4, cols=16):
