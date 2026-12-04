@@ -1,5 +1,5 @@
 # SkillOpt run for Sentinel model sentinel-ft. Only the skill text changes; the model is never modified.
-_base_: /home/linkfindlay/.local/share/sentinel-skillopt/SkillOpt/configs/_base_/default.yaml
+_base_: @SKILLOPT@/configs/_base_/default.yaml
 
 model:
   optimizer_backend: claude_chat      # Claude through `claude -p` (the user's Claude Code login)
@@ -33,8 +33,8 @@ evaluation:
 env:
   name: sentinel
   sentinel_model: "sentinel-ft"
-  skill_init: /home/linkfindlay/Desktop/Sentinel/agent/skills/quick_answers.txt
+  skill_init: @ROOT@/agent/skills/quick_answers.txt
   split_mode: split_dir
-  split_dir: /home/linkfindlay/Desktop/Sentinel/skilltune/splits/sentinel-ft
-  out_root: /home/linkfindlay/Desktop/Sentinel/skilltune/runs/sentinel-ft
+  split_dir: @ROOT@/skilltune/splits/sentinel-ft
+  out_root: @ROOT@/skilltune/runs/sentinel-ft
   rollout_timeout: 3600

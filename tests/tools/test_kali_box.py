@@ -92,7 +92,7 @@ class FakeVM(FakeDocker):
                 self.state = "running"
                 return subprocess.CompletedProcess(argv, 0, "Domain started\n", "")
             if sub == "domifaddr":
-                out = " vnet0  52:54:00:4d:04:9c  ipv4  192.168.122.50/24\n" if self.state == "running" else ""
+                out = " vnet0  52:54:00:12:34:56  ipv4  192.168.122.50/24\n" if self.state == "running" else ""
                 return subprocess.CompletedProcess(argv, 0, out, "")
         if argv[0] == "ssh":
             self.calls.append(argv)

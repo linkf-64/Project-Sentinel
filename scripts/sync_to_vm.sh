@@ -4,12 +4,12 @@
 # logs, .venv.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VM="${SENTINEL_VM:-kali-linux}"
-USER_NAME="${SENTINEL_VM_USER:-linkkali}"
-ip=$(virsh -c qemu:///system domifaddr "$VM" --source lease 2>/dev/null \
+# VM name, user and SSH key come from tools.kali.vm (config.yaml + your config.local.yaml)
+. "$ROOT/scripts/vm_settings.sh"
+ip=$(virsh -c "$URI" domifaddr "$VM" --source lease 2>/dev/null \
      | awk '/ipv4/ {split($4, a, "/"); print a[1]}' | grep -v '^172\.30\.' | head -1 || true)
 [ -n "${ip:-}" ] || { echo "VM $VM has no NAT address (is it running?)" >&2; exit 1; }
-SSH="ssh -i $HOME/.ssh/sentinel_kali -o UserKnownHostsFile=$HOME/.ssh/sentinel_kali_known_hosts -o BatchMode=yes"
+SSH="ssh -i $KEY -o UserKnownHostsFile=$KNOWN -o BatchMode=yes -o IdentitiesOnly=yes"
 
 rsync -a --delete -e "$SSH" \
   --exclude='.venv/' --exclude='.git/' --exclude='models/' --exclude='finetune/outputs/' \

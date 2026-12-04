@@ -316,7 +316,7 @@ Do these steps only if you want the `vm` backend.
    ```
 
 2. Log out and log in again.
-3. In Virtual Machine Manager, make a Kali Linux VM with the name `kali-linux`. Use the "Installer" or the "QEMU" image from kali.org. Give it at least 4 GB RAM.
+3. In Virtual Machine Manager, make a Kali Linux VM. The default name is `kali-linux`, but you can use a different name. Use the "Installer" or the "QEMU" image from kali.org. Give it at least 4 GB RAM.
 4. Give the VM a first network card on the `default` NAT network. Sentinel connects over SSH through this card.
 5. Start the lab bridge, so that the second card has a network to join:
 
@@ -332,24 +332,15 @@ Do these steps only if you want the `vm` backend.
    sudo systemctl enable --now ssh
    ```
 
-9. On your computer, make an SSH key for Sentinel and copy it to the VM. Use the VM's NAT address (see `virsh -c qemu:///system domifaddr kali-linux`):
+9. Connect Sentinel to your VM. The script asks for your VM name and your VM login user, copies an SSH key into the VM, and writes your settings to `config.local.yaml`:
 
    ```sh
-   ssh-keygen -t ed25519 -N "" -f ~/.ssh/sentinel_kali
-   ssh-copy-id -i ~/.ssh/sentinel_kali.pub <vm-user>@<vm-nat-ip>
+   scripts/vm_setup.sh
    ```
 
-10. Put this in `config.local.yaml`:
+   Each user connects their own VM. `config.local.yaml` is git-ignored, so your VM name, user and address stay on your computer.
 
-    ```yaml
-    tools:
-      kali:
-        backend: "vm"
-        vm:
-          user: "<vm-user>"
-    ```
-
-11. Start Sentinel in Kali mode. It starts the VM, opens its window, and waits for SSH. Then it checks that the VM has the lab address `172.30.0.6`.
+10. Start Sentinel in Kali mode. It starts the VM, opens its window, and waits for SSH. Then it checks that the VM has the lab address `172.30.0.6`.
 
 If a step fails, Sentinel tells you which one: no IP address, SSH off, or the key not accepted. To shut down the VM when you leave Kali mode, set `tools.kali.vm.shutdown_on_leave` to `ask`, `always` or `never`.
 

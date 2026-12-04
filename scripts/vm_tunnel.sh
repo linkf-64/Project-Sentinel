@@ -3,11 +3,8 @@
 # reach the laptop's services. Nothing is opened on the network: the ports exist only on the VM's loopback.
 # Run by the systemd user service sentinel-vm-tunnel.service (scripts/install_vm_tunnel.sh).
 set -euo pipefail
-VM="${SENTINEL_VM:-kali-linux}"
-URI="${SENTINEL_LIBVIRT_URI:-qemu:///system}"
-USER_NAME="${SENTINEL_VM_USER:-linkkali}"
-KEY="$HOME/.ssh/sentinel_kali"
-KNOWN="$HOME/.ssh/sentinel_kali_known_hosts"
+# VM name, user and SSH key come from tools.kali.vm (config.yaml + your config.local.yaml)
+. "$(dirname "$0")/vm_settings.sh"
 
 # the VM's NAT address (not the lab address 172.30.0.6)
 ip=$(virsh -c "$URI" domifaddr "$VM" --source lease 2>/dev/null \

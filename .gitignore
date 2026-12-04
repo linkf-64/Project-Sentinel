@@ -23,3 +23,6 @@ config.local.yaml
 *.tgz
 Claude outputs/
 data/gui_state.json
+
+# Developer handover with machine-specific VM details: keep local
+docs/HANDOVER.md
