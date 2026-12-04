@@ -18,7 +18,9 @@ The app and the fine-tuned models are also on Hugging Face: [linkf-64/sentinel](
 | [`gguf/sentinel-ft.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft.gguf) | `sentinel-ft` | 5.7 GB | Sentinel fine-tune of Qwen3.5 9B |
 | [`gguf/sentinel-ft-heretic.gguf`](https://huggingface.co/linkf-64/sentinel/blob/main/gguf/sentinel-ft-heretic.gguf) | `sentinel-ft-heretic` | 5.7 GB | The same fine-tune, abliterated (Heretic) |
 
-To use a model with Ollama:
+`./scripts/setup.sh` downloads both models, checks their SHA-256 and makes the Ollama models. You do not need the steps below unless you want to do it by hand.
+
+To load a model into Ollama by hand:
 
 1. Download the GGUF file:
 
@@ -48,7 +50,7 @@ For the Heretic model, use `sentinel-ft-heretic` in place of `sentinel-ft` in ea
 |---|---|
 | Operating system | Arch Linux or CachyOS (the setup script uses `pacman`) |
 | RAM | 16 GB |
-| Free disk space | 25 GB (model 6.5 GB, Kali image 5.7 GB, lab images 4 GB) |
+| Free disk space | 35 GB (2 models 11.4 GB, Kali image 5.7 GB, lab images 4 GB, voice 0.4 GB, plus room for one model download) |
 | Audio | A microphone and headphones |
 
 **CAUTION:** Use headphones for voice mode. Without them, the microphone can hear Sentinel's own voice.
@@ -65,7 +67,9 @@ For the Heretic model, use `sentinel-ft-heretic` in place of `sentinel-ft` in ea
 3. Answer the questions. The script asks before each system change.
 4. If the script added you to the `docker` group, log out and log in again.
 
-The script installs the system packages, makes the Python environment, downloads the voice and the model, builds the Kali image, starts the lab, indexes your notes, and does the tests.
+The script installs the system packages, makes the Python environment, downloads the voice and the two Sentinel models, builds the Kali container image, starts the lab, indexes your notes, and does the tests.
+
+You do not need a Kali VM. Kali mode uses a Docker container by default. See [Modes and Kali](#modes-and-kali).
 
 Other options:
 
@@ -116,6 +120,104 @@ See `voice/README.md` for the shortcut steps.
 - "What did my notes say about Kerberoasting?"
 - "Search exploits for vsftpd 2.3.4."
 
+## Modes and Kali
+
+Sentinel has 2 modes. Select the mode with the switch in the app, or with `--mode` on the command line.
+
+| Mode | What it does | Models |
+|---|---|---|
+| Regular mode | A general assistant. It has notes search and web search. It has no Kali tools and no scans. | All models |
+| Kali mode | A pentest copilot. It runs Kali tools against the lab. Every target goes through `scope.yaml`. | `sentinel-ft-heretic` only |
+
+```sh
+uv run python -m gui.app --mode kali
+uv run python main.py --text --mode kali
+```
+
+### Where the Kali tools run
+
+Set `tools.kali.backend` to select where the Kali tools run. There are 3 backends.
+
+| Backend | What you need | Use it when |
+|---|---|---|
+| `docker` (default) | Docker. `setup.sh` builds the `sentinel-kali` image (5.7 GB). | You want Kali mode to work with no more setup. |
+| `vm` | A libvirt/KVM Kali VM that you make yourself. See the steps below. | You want a full Kali desktop that you can also use by hand. |
+| `local` | Sentinel installed inside Kali Linux. | Your computer or VM already runs Kali. |
+
+With the `docker` backend, Kali mode starts the `sentinel-kali` container for you. The container is on the isolated lab network at `172.30.0.5`. To stop it, run `docker stop sentinel-kali`.
+
+`tools.kali.autostart` controls what Kali mode starts:
+
+| Value | Result |
+|---|---|
+| `kali` (default) | Only Kali. Start the lab targets yourself (see [Lab](#lab)). |
+| `all` | Kali and all lab targets. They need about 3 GB more RAM. |
+| `off` | Nothing. You start Kali yourself. |
+
+### Settings for one computer only
+
+Put settings that apply only to your computer in `config.local.yaml`. Git ignores this file, and Sentinel merges it over `config.yaml`. Example:
+
+```yaml
+tools:
+  kali:
+    backend: "vm"
+    vm:
+      user: "myuser"
+```
+
+### Optional: use a Kali VM
+
+Do these steps only if you want the `vm` backend.
+
+1. Install libvirt and Virtual Machine Manager, then start libvirt:
+
+   ```sh
+   sudo pacman -S libvirt qemu-desktop virt-manager dnsmasq
+   sudo systemctl enable --now libvirtd
+   sudo usermod -aG libvirt "$USER"
+   ```
+
+2. Log out and log in again.
+3. In Virtual Machine Manager, make a Kali Linux VM with the name `kali-linux`. Use the "Installer" or the "QEMU" image from kali.org. Give it at least 4 GB RAM.
+4. Give the VM a first network card on the `default` NAT network. Sentinel connects over SSH through this card.
+5. Start the lab bridge, so that the second card has a network to join:
+
+   ```sh
+   docker compose -f docker/docker-compose.yml --profile vm up -d labdhcp
+   ```
+
+6. Add a second network card. Set "Network source" to "Bridge device", the device name to `br-sentinel`, and the MAC address to `52:54:00:30:00:06`. The `labdhcp` container gives the address `172.30.0.6` to this MAC address only.
+7. Start the VM, and log in.
+8. In the VM, start SSH:
+
+   ```sh
+   sudo systemctl enable --now ssh
+   ```
+
+9. On your computer, make an SSH key for Sentinel and copy it to the VM. Use the VM's NAT address (see `virsh -c qemu:///system domifaddr kali-linux`):
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -f ~/.ssh/sentinel_kali
+   ssh-copy-id -i ~/.ssh/sentinel_kali.pub <vm-user>@<vm-nat-ip>
+   ```
+
+10. Put this in `config.local.yaml`:
+
+    ```yaml
+    tools:
+      kali:
+        backend: "vm"
+        vm:
+          user: "<vm-user>"
+    ```
+
+11. Start Sentinel in Kali mode. It starts the VM, opens its window, and waits for SSH. Then it checks that the VM has the lab address `172.30.0.6`.
+
+If a step fails, Sentinel tells you which one: no IP address, SSH off, or the key not accepted. To shut down the VM when you leave Kali mode, set `tools.kali.vm.shutdown_on_leave` to `ask`, `always` or `never`.
+
+**CAUTION:** The VM has internet through its NAT card. Only the scope check stops a tool from reaching the internet. Keep the scope check on, and do not add networks to `scope.yaml` that you do not own.
+
 ## Safety
 
 `scope.yaml` controls the network targets.
@@ -156,6 +258,8 @@ The lab network stays isolated: SearXNG has its own network (`sentinel-web`).
 ## Lab
 
 The lab has Kali, DVWA, OWASP Juice Shop and Metasploitable 2. They are on an isolated Docker network. This network has no internet and no access to your home network.
+
+**CAUTION:** Metasploitable 2 and DVWA are vulnerable on purpose. Do not publish their ports, and do not connect them to another network.
 
 ```sh
 cd docker

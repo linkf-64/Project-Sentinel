@@ -18,8 +18,8 @@ llm:
   tool_calling: "auto"                    # auto | native | json_fallback
   choices:                                # the app's model drop-down; modes = where the model may be used
     - {label: "Qwen 3.5 9B", name: "qwen3.5:9b", modes: [regular], description: "Stock Qwen 3.5. A quick general assistant."}
-    - {label: "Sentinel", name: "sentinel-ft", modes: [regular], description: "Your fine-tune, trained on your writeups and notes.", prefill_filler_words: 0}   # its template keeps a usable restore point
-    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali], description: "Your fine-tune with refusals removed. Works in Kali mode.", prefill_filler_words: 0}
+    - {label: "Sentinel", name: "sentinel-ft", modes: [regular], description: "The Sentinel fine-tune, trained on security writeups and notes.", prefill_filler_words: 0}   # its template keeps a usable restore point
+    - {label: "Sentinel Heretic", name: "sentinel-ft-heretic", modes: [regular, kali], description: "The Sentinel fine-tune with refusals removed. Works in Kali mode.", prefill_filler_words: 0}
 
 agent:
   max_steps: 8
@@ -115,11 +115,11 @@ tools:
     network: "sentinel-lab"
     compose_file: "docker/docker-compose.yml"
     autostart: "kali"                     # Kali mode starts: all (Kali + lab targets) | kali (Kali only) | off
-    backend: "vm"                         # vm: your libvirt Kali VM, tools over SSH | docker: container above
+    backend: "docker"                     # docker: the sentinel-kali container (default) | vm: a libvirt Kali VM, tools over SSH (README "Kali mode") | local: Sentinel runs inside Kali
     vm:
       name: "kali-linux"                  # virsh -c qemu:///system list --all
       libvirt_uri: "qemu:///system"
-      user: "linkkali"                    # login user in the VM
+      user: "kali"                        # login user in the VM
       ssh_key: "~/.ssh/sentinel_kali"     # its .pub must be in the VM user's ~/.ssh/authorized_keys
       known_hosts: "~/.ssh/sentinel_kali_known_hosts"
       host: "auto"                        # auto = the VM's NAT DHCP lease; or a fixed IP / hostname

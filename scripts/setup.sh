@@ -141,25 +141,64 @@ for f in kokoro-v1.0.onnx voices-v1.0.bin; do
 done
 
 # ---------------------------------------------------------------- LLM
+# The Sentinel fine-tunes are not in the Ollama registry. They are GGUF files on Hugging Face:
+# https://huggingface.co/linkf-64/sentinel (gguf/). The script downloads one, checks its sha256,
+# and makes the Ollama model from the Modelfile in data/ollama/.
+HF_REPO="https://huggingface.co/linkf-64/sentinel/resolve/main/gguf"
+declare -A HF_SHA=(
+  [sentinel-ft]=c2cb9ab8e04bf637144f5274913400f1ab1a8fbe58861727190d3b7f103bb76d
+  [sentinel-ft-heretic]=7fb9f651a38719492feb930edc059ae84bce2d043294f101b03c0395bf58065a
+)
+
+have_model() { ollama list 2>/dev/null | awk 'NR>1{sub(/:latest$/, "", $1); print $1}' | grep -qxF "$1"; }
+
+hf_model() {  # hf_model sentinel-ft -> download the GGUF, check it, ollama create
+  local name="$1" dir="models/gguf" gguf mf
+  gguf="$dir/$name.gguf"; mf="$dir/$name.Modelfile"
+  mkdir -p "$dir"
+  if ! { [[ -f $gguf ]] && echo "${HF_SHA[$name]}  $gguf" | sha256sum -c --quiet 2>/dev/null; }; then
+    echo "  Downloading $name.gguf (5.7 GB) from Hugging Face. You can stop and run the script again to resume."
+    curl -fL -C - --retry 3 -o "$gguf.part" "$HF_REPO/$name.gguf" || { warn "download of $name failed"; return 1; }
+    echo "  Checking sha256..."
+    echo "${HF_SHA[$name]}  $gguf.part" | sha256sum -c --quiet \
+      || { rm -f "$gguf.part"; warn "$name.gguf checksum is wrong; deleted it"; return 1; }
+    mv "$gguf.part" "$gguf"
+  fi
+  sed "s|^FROM .*|FROM $ROOT/$gguf|" "data/ollama/$name.Modelfile" > "$mf"
+  if ollama create "$name" -f "$mf"; then
+    rm -f "$gguf" "$mf"   # Ollama keeps its own copy
+    ok "made Ollama model $name"
+  else
+    warn "ollama create $name failed (the GGUF stays in $dir)"; return 1
+  fi
+}
+
+get_model() {  # get_model NAME "why" -> make sure Ollama has the model
+  local name="$1" why="$2"
+  if have_model "$name"; then ok "$name"; return 0; fi
+  if [[ -n ${HF_SHA[$name]:-} ]]; then
+    todo "$name (5.7 GB from Hugging Face, $why)"
+    [[ $CHECK == 0 ]] && ask "Download $name from Hugging Face?" && hf_model "$name"
+  else
+    todo "$name (about 6-7 GB, $why)"
+    if [[ $CHECK == 0 ]] && ask "Run ollama pull $name?"; then
+      ollama pull "$name" && ok "pulled $name" || warn "ollama pull $name failed; continuing"
+    fi
+  fi
+  return 0
+}
+
 bold "LLM"
 if [[ $MODEL == 1 ]]; then
   MODEL_NAME="$(cfg llm.model)"
   BASE_URL="$(cfg llm.base_url)"
   if [[ $BASE_URL != *127.0.0.1:11434* && $BASE_URL != *localhost:11434* ]]; then
     ok "llm.base_url is $BASE_URL (not local Ollama), so no model download"
-  elif ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qxF "$MODEL_NAME"; then
-    ok "$MODEL_NAME"
+  elif ! command -v ollama >/dev/null; then
+    warn "ollama is not installed; the model step is skipped"
   else
-    todo "$MODEL_NAME (about 6-7 GB)"
-    if [[ $CHECK == 0 ]] && ask "Try ollama pull $MODEL_NAME?"; then
-      if ollama pull "$MODEL_NAME"; then ok "pulled $MODEL_NAME"
-      else
-        warn "ollama pull $MODEL_NAME failed. A local fine-tune such as sentinel-ft is not in the Ollama registry."
-        echo "       Build it with the finetune export step (finetune/export.py),"
-        echo "       or pull the base model: ollama pull hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"
-        echo "       and set llm.model to that name in config.yaml. Continuing with the other steps."
-      fi
-    fi
+    get_model "$MODEL_NAME" "the default model"
+    [[ $MODEL_NAME != sentinel-ft-heretic ]] && get_model sentinel-ft-heretic "the only model for Kali mode"
   fi
 else
   echo "  skipped (--no-model)"

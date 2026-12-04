@@ -48,8 +48,8 @@ MODE_HELP = {"regular": "General assistant. No Kali container or scan tools.",
              "kali": "Pentest copilot. Kali container, lab and scan tools; active tools stay inside scope.yaml."}
 MODEL_BLURBS = {  # opening screen; a "description" in llm.choices overrides these
     "qwen": "Stock Qwen 3.5. A quick general assistant.",
-    "sentinel": "Your fine-tune, trained on your writeups and notes.",
-    "heretic": "Your fine-tune with refusals removed. Works in Kali mode.",
+    "sentinel": "The Sentinel fine-tune, trained on security writeups and notes.",
+    "heretic": "The Sentinel fine-tune with refusals removed. Works in Kali mode.",
 }
 SUGGESTIONS = {  # welcome-page starters; clicking one fills the text box
     "regular": ["Search my notes for kerberoasting", "Explain a CVE in plain words", "Draft a report section"],
