@@ -20,6 +20,7 @@ TABLE="sentinel_lab"
 IFACE="br-sentinel"
 UNIT="/etc/systemd/system/sentinel-lab-firewall.service"
 SELF="$(readlink -f "$0")"
+BIN="/usr/local/sbin/sentinel-lab-firewall"   # root-owned copy that the unit runs (not the user-writable project file)
 
 need_root() { [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }; }
 
@@ -45,6 +46,7 @@ case "${1:-}" in
   status) nft list table inet "$TABLE" 2>/dev/null || echo "not present" ;;
   install)
     need_root
+    install -o root -g root -m 0755 "$SELF" "$BIN"
     cat >"$UNIT" <<EOF
 [Unit]
 Description=Sentinel: block the practice lab from reaching host services
@@ -54,8 +56,8 @@ Before=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$SELF up
-ExecStop=$SELF down
+ExecStart=$BIN up
+ExecStop=$BIN down
 
 [Install]
 WantedBy=multi-user.target
@@ -66,6 +68,6 @@ EOF
   uninstall)
     need_root
     systemctl disable --now sentinel-lab-firewall.service 2>/dev/null || true
-    rm -f "$UNIT"; systemctl daemon-reload; echo "uninstalled" ;;
+    rm -f "$UNIT" "$BIN"; systemctl daemon-reload; echo "uninstalled" ;;
   *) sed -n '2,17p' "$SELF"; exit 2 ;;
 esac
