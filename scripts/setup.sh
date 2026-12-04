@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sentinel one-command setup (Arch / CachyOS).
+# Sentinel one-command setup (Arch / CachyOS, Ubuntu / Debian, Fedora).
 #
 #   ./scripts/setup.sh            # full setup, asks before each system change
 #   ./scripts/setup.sh --yes      # do not ask
@@ -56,29 +56,174 @@ for k in sys.argv[1].split("."):
 print(v)' "$1"
 }
 
+# uv's own installer puts uv in ~/.local/bin, which is not always in PATH yet.
+export PATH="$HOME/.local/bin:$PATH"
+
+# Download an official install script to a temp file, then run it (no curl | sh).
+run_installer() {  # run_installer URL [sh args...]
+  local url="$1" f rc=0; shift
+  f="$(mktemp)"
+  curl -fsSL -o "$f" "$url" && sh "$f" "$@" || rc=$?
+  rm -f "$f"; return $rc
+}
+
 # ---------------------------------------------------------------- system packages
 bold "System packages"
-command -v pacman >/dev/null || die "this script supports Arch-based systems (pacman). See README.md for manual steps."
+# shellcheck disable=SC1091
+[[ -r /etc/os-release ]] && . /etc/os-release
+DISTRO=""
+case " ${ID:-} ${ID_LIKE:-} " in
+  *" arch "*|*" cachyos "*|*" manjaro "*|*" endeavouros "*) DISTRO=arch ;;
+  *" fedora "*) DISTRO=fedora ;;
+  *" ubuntu "*) DISTRO=ubuntu ;;
+  *" debian "*) DISTRO=debian ;;
+esac
+[[ -n $DISTRO ]] || die "this script supports Arch, Ubuntu, Debian and Fedora (found: ${PRETTY_NAME:-unknown}). See README.md for manual steps."
+ok "distro: ${PRETTY_NAME:-$DISTRO} ($DISTRO)"
 
-PKGS=(uv git portaudio docker docker-compose docker-buildx)
-# Ollama build: Vulkan for Intel/AMD iGPUs, CUDA for NVIDIA, plain CPU otherwise.
-if lspci 2>/dev/null | grep -qi 'vga.*nvidia\|3d.*nvidia'; then PKGS+=(ollama-cuda)
-elif command -v vulkaninfo >/dev/null || lspci 2>/dev/null | grep -qiE 'vga.*(intel|amd|ati)'; then PKGS+=(ollama-vulkan)
-else PKGS+=(ollama)
+# Windows: Sentinel runs in WSL2 (README "Windows (WSL2)").
+WSL=0
+if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+  WSL=1
+  ok "Windows Subsystem for Linux (WSL2)"
+  if [[ -d /run/systemd/system ]]; then ok "systemd runs in WSL"
+  else
+    todo "systemd is off in WSL (Docker and Ollama services need it)"
+    echo "       Put these 2 lines in /etc/wsl.conf, then run 'wsl --shutdown' in Windows and open Ubuntu again:"
+    echo "         [boot]"
+    echo "         systemd=true"
+  fi
+  [[ -e /mnt/wslg/PulseServer ]] && ok "WSLg sound server" \
+    || todo "WSLg (GUI and sound) not found: update WSL with 'wsl --update' in Windows"
 fi
+
+case $DISTRO in
+  arch)
+    PKGS=(uv git curl openssl portaudio nftables docker docker-compose docker-buildx)
+    # Ollama build: Vulkan for Intel/AMD iGPUs, CUDA for NVIDIA, plain CPU otherwise.
+    if lspci 2>/dev/null | grep -qi 'vga.*nvidia\|3d.*nvidia'; then PKGS+=(ollama-cuda)
+    elif command -v vulkaninfo >/dev/null || lspci 2>/dev/null | grep -qiE 'vga.*(intel|amd|ati)'; then PKGS+=(ollama-vulkan)
+    else PKGS+=(ollama)
+    fi
+    pkg_has()     { pacman -Qq "$1" >/dev/null 2>&1; }
+    pkg_install() { "${SUDO[@]}" pacman -S --needed --noconfirm "$@"; }
+    ;;
+  ubuntu|debian)
+    # libportaudio2: microphone and speaker; libxcb-cursor0: Qt 6 GUI on X11/XWayland
+    PKGS=(git curl ca-certificates openssl zstd libportaudio2 nftables)
+    # Qt 6 GUI libraries. Desktop installs have most of them; WSL2 and minimal installs do not.
+    # "a|b": either name (Ubuntu 24.04 renamed some libraries with a t64 suffix).
+    PKGS+=(libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 "libglib2.0-0t64|libglib2.0-0"
+           libdbus-1-3 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-randr0 libxcb-sync1
+           libxcb-xfixes0 libxcb-shape0 libxcb-xkb1 libxcb-image0 libxcb-render-util0)
+    [[ $WSL == 1 ]] && PKGS+=(libasound2-plugins)   # ALSA -> WSLg PulseAudio (microphone and speaker)
+    pkg_has()     { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+    pkg_install() { "${SUDO[@]}" apt-get update -qq && "${SUDO[@]}" apt-get install -y "$@"; }
+    ;;
+  fedora)
+    PKGS=(git curl openssl zstd portaudio nftables)
+    # Qt 6 GUI libraries (WSL2 and minimal installs do not have them)
+    PKGS+=(mesa-libGL mesa-libEGL libxkbcommon libxkbcommon-x11 fontconfig freetype glib2 dbus-libs libX11-xcb
+           xcb-util-cursor xcb-util-wm xcb-util-keysyms xcb-util-image xcb-util-renderutil)
+    [[ $WSL == 1 ]] && PKGS+=(alsa-plugins-pulseaudio)
+    pkg_has()     { rpm -q "$1" >/dev/null 2>&1; }
+    pkg_install() { "${SUDO[@]}" dnf install -y "$@"; }
+    ;;
+esac
+
+pkg_pick() {  # pkg_pick "a|b" -> the installed name, else the first name the package manager knows
+  local alt
+  IFS='|' read -ra ALTS <<< "$1"
+  for alt in "${ALTS[@]}"; do pkg_has "$alt" && { echo "$alt"; return; }; done
+  if [[ $DISTRO == ubuntu || $DISTRO == debian ]]; then
+    for alt in "${ALTS[@]}"; do
+      [[ -n $(apt-cache policy "$alt" 2>/dev/null | awk '/Candidate:/ && $2 != "(none)" {print $2}') ]] && { echo "$alt"; return; }
+    done
+  fi
+  echo "${ALTS[0]}"
+}
+
+# Fresh package lists, so pkg_pick sees the real package names (not in --check mode: it changes nothing).
+if [[ $CHECK == 0 && ( $DISTRO == ubuntu || $DISTRO == debian ) ]]; then "${SUDO[@]}" apt-get update -qq || true; fi
 
 NEED=()
 for p in "${PKGS[@]}"; do
-  if pacman -Qq "$p" >/dev/null 2>&1; then ok "$p"; else todo "$p"; NEED+=("$p"); fi
+  p="$(pkg_pick "$p")"
+  if pkg_has "$p"; then ok "$p"; else todo "$p"; NEED+=("$p"); fi
 done
 if (( ${#NEED[@]} )) && [[ $CHECK == 0 ]]; then
-  ask "Install ${NEED[*]} with pacman?" && "${SUDO[@]}" pacman -S --needed --noconfirm "${NEED[@]}"
+  ask "Install ${NEED[*]} with the package manager?" && { pkg_install "${NEED[@]}" || warn "package install failed; continuing"; }
+fi
+
+if [[ $DISTRO != arch ]]; then
+  # uv: the distros have no (or an old) package. Official installer, no sudo, into ~/.local/bin.
+  if command -v uv >/dev/null; then ok "uv ($(uv --version 2>/dev/null))"
+  else
+    todo "uv (Python package manager)"
+    if [[ $CHECK == 0 ]] && ask "Install uv with its official installer (astral.sh, into ~/.local/bin)?"; then
+      run_installer https://astral.sh/uv/install.sh && ok "installed uv" || warn "uv install failed"
+    fi
+  fi
+
+  # Docker Engine with the compose v2 plugin (`docker compose`). Distro packages first, else Docker's own repo.
+  docker_ok() { command -v docker >/dev/null && docker compose version >/dev/null 2>&1; }
+  if docker_ok; then ok "docker and docker compose ($(docker compose version --short 2>/dev/null))"
+  else
+    todo "docker with the compose plugin"
+    if [[ $CHECK == 0 ]]; then
+      # Use the distro's Docker only if it has compose v2 (Debian 12 has only the old compose v1).
+      DPKGS=()
+      case $DISTRO in
+        ubuntu|debian)
+          "${SUDO[@]}" apt-get update -qq || true
+          cand() { apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2}'; }
+          if [[ $(cand docker-compose-v2) != "" && $(cand docker-compose-v2) != "(none)" ]]; then DPKGS=(docker.io docker-compose-v2)
+          elif [[ $(cand docker-compose) =~ ^2 ]]; then DPKGS=(docker.io docker-compose)
+          fi
+          [[ ${#DPKGS[@]} -gt 0 && $(cand docker-buildx) != "" && $(cand docker-buildx) != "(none)" ]] && DPKGS+=(docker-buildx)
+          ;;
+        fedora) DPKGS=(moby-engine docker-compose docker-buildx) ;;
+      esac
+      if (( ${#DPKGS[@]} )); then
+        if ask "Install ${DPKGS[*]} from the distro?"; then
+          pkg_install "${DPKGS[@]}" || warn "distro docker packages failed"
+        fi
+      else
+        echo "  This distro has no Docker Compose v2 package."
+      fi
+      if ! docker_ok && ask "Install Docker Engine from Docker's official repository (get.docker.com)?"; then
+        run_installer https://get.docker.com || warn "Docker install failed"
+      fi
+      docker_ok && ok "docker compose works" || warn "docker compose still does not work; see https://docs.docker.com/engine/install/"
+    fi
+  fi
+
+  # Ollama: no distro package. Official installer (it adds the ollama systemd service and GPU support).
+  if command -v ollama >/dev/null; then ok "ollama ($(ollama --version 2>/dev/null | awk '{print $NF}'))"
+  else
+    todo "ollama"
+    if [[ $CHECK == 0 ]] && ask "Install Ollama with its official installer (ollama.com/install.sh, uses sudo)?"; then
+      run_installer https://ollama.com/install.sh && ok "installed ollama" || warn "Ollama install failed"
+    fi
+  fi
+fi
+
+if [[ $CHECK == 1 ]] && ! command -v uv >/dev/null; then
+  echo "  uv is missing, so the checks below that read config.yaml are skipped."
+  echo "  $MISSING item(s) to do. Run without --check to fix them."
+  exit 0
 fi
 
 # ---------------------------------------------------------------- services and groups
 bold "Services"
 for svc in docker ollama; do
-  if systemctl is-active --quiet "$svc"; then ok "$svc is active"
+  if [[ $svc == docker ]] && docker info >/dev/null 2>&1; then
+    ok "docker answers ($(docker info --format '{{.OperatingSystem}}' 2>/dev/null))"; continue
+  fi
+  if [[ $svc == ollama ]] && curl -fs --max-time 3 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+    ok "ollama answers on 127.0.0.1:11434"; continue
+  fi
+  if systemctl is-active --quiet "$svc" 2>/dev/null; then ok "$svc is active"
   else
     todo "$svc is not active"
     if [[ $CHECK == 0 ]] && ask "Enable and start $svc?"; then
@@ -86,6 +231,19 @@ for svc in docker ollama; do
     fi
   fi
 done
+
+# WSL: send ALSA (used by PortAudio) to the WSLg PulseAudio server, so the mic and speaker work.
+if [[ $WSL == 1 && -e /mnt/wslg/PulseServer ]]; then
+  if grep -qs "type pulse" "$HOME/.asoundrc"; then ok "~/.asoundrc sends sound to WSLg"
+  elif [[ -e $HOME/.asoundrc ]]; then warn "~/.asoundrc exists and does not use pulse; Sentinel's mic may not work (see README)"
+  else
+    todo "~/.asoundrc (sound through WSLg)"
+    if [[ $CHECK == 0 ]] && ask "Write ~/.asoundrc so sound goes through WSLg?"; then
+      printf 'pcm.!default { type pulse fallback "sysdefault" }\nctl.!default { type pulse fallback "sysdefault" }\n' \
+        > "$HOME/.asoundrc" && ok "wrote ~/.asoundrc"
+    fi
+  fi
+fi
 
 if id -nG "$USER" | grep -qw docker || getent group docker | grep -qw "$USER"; then
   ok "$USER is in the docker group"
@@ -222,7 +380,9 @@ if [[ $LAB == 1 ]]; then
       docker_cmd compose -f docker/docker-compose.yml up -d kali || warn "Kali start failed; continuing"
     fi
   fi
-  if systemctl is-enabled sentinel-lab-firewall.service >/dev/null 2>&1; then ok "lab -> host firewall"
+  if [[ $(docker_cmd info --format '{{.OperatingSystem}}' 2>/dev/null) == "Docker Desktop" ]]; then
+    ok "lab -> host firewall not needed: with Docker Desktop, the lab network is inside Docker Desktop's own VM"
+  elif systemctl is-enabled sentinel-lab-firewall.service >/dev/null 2>&1; then ok "lab -> host firewall"
   else
     todo "lab -> host firewall (lab boxes can reach host services on 172.30.0.1)"
     if [[ $CHECK == 0 ]] && ask "Block the lab from reaching this host (sudo, nftables + systemd unit)?"; then

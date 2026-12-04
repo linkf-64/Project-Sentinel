@@ -48,7 +48,7 @@ For the Heretic model, use `sentinel-ft-heretic` in place of `sentinel-ft` in ea
 
 | Item | Minimum |
 |---|---|
-| Operating system | Arch Linux or CachyOS (the setup script uses `pacman`) |
+| Operating system | Linux: Arch Linux / CachyOS, Ubuntu 22.04 or later, Debian 12 or later, or Fedora 42 or later. Windows 10 or 11 through WSL2 (see [Windows (WSL2)](#windows-wsl2)). macOS is not supported. |
 | RAM | 16 GB |
 | Free disk space | 35 GB (2 models 11.4 GB, Kali image 5.7 GB, lab images 4 GB, voice 0.4 GB, plus room for one model download) |
 | Audio | A microphone and headphones |
@@ -67,9 +67,22 @@ For the Heretic model, use `sentinel-ft-heretic` in place of `sentinel-ft` in ea
 3. Answer the questions. The script asks before each system change.
 4. If the script added you to the `docker` group, log out and log in again.
 
-The script installs the system packages, makes the Python environment, downloads the voice and the two Sentinel models, builds the Kali container image, starts the lab, indexes your notes, and does the tests.
+The script finds your distro, installs the system packages, makes the Python environment, downloads the voice and the two Sentinel models, builds the Kali container image, starts the lab, indexes your notes, and does the tests.
 
 You do not need a Kali VM. Kali mode uses a Docker container by default. See [Modes and Kali](#modes-and-kali).
+
+Where the script gets each part:
+
+| Part | Arch / CachyOS | Ubuntu / Debian | Fedora |
+|---|---|---|---|
+| System packages | `pacman` | `apt` | `dnf` |
+| Docker and `docker compose` | `pacman` | `apt` (`docker.io`). If `docker compose` does not work after that, the script offers Docker's official repository (get.docker.com). | `dnf` (`moby-engine`), with the same fallback |
+| uv (Python) | `pacman` | Official installer (astral.sh), into `~/.local/bin` | Official installer (astral.sh), into `~/.local/bin` |
+| Ollama | `pacman` (CUDA, Vulkan or CPU build) | Official installer (ollama.com) | Official installer (ollama.com) |
+
+The script asks before it runs each installer. It downloads the installer to a temporary file first, and it does not pipe it into a shell.
+
+On other distros, install these parts yourself: git, curl, PortAudio, Docker with the compose plugin, uv and Ollama. Then do `./scripts/setup.sh --check` to see what is missing.
 
 Other options:
 
@@ -81,6 +94,97 @@ Other options:
 | `./scripts/setup.sh --no-model` | Does not download the LLM. |
 
 You can do the setup script again at any time. It skips steps that are complete.
+
+## Windows (WSL2)
+
+On Windows, Sentinel runs in Ubuntu inside WSL2. Windows shows the Sentinel window and plays its voice (WSLg). The setup is the same as on Ubuntu.
+
+| Item | Requirement |
+|---|---|
+| Windows | Windows 11, or Windows 10 version 22H2 with the current WSL from the Microsoft Store |
+| RAM | 16 GB. Give WSL at least 12 GB (step 3). |
+| GPU | NVIDIA: Ollama uses the GPU through the Windows driver. Intel and AMD: Ollama runs on the CPU only, so the answers are slower. |
+
+**NOTE:** Native Windows (without WSL2) is not supported.
+
+### Install
+
+1. Open PowerShell as administrator, and install Ubuntu:
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+2. Restart Windows if it asks. Open "Ubuntu 24.04" from the Start menu, and make your Linux user name and password.
+3. Give WSL more memory. By default, it gets only half of your RAM. Make the file `%UserProfile%\.wslconfig` with this text:
+
+   ```ini
+   [wsl2]
+   memory=12GB
+   ```
+
+4. In PowerShell, update and restart WSL:
+
+   ```powershell
+   wsl --update
+   wsl --shutdown
+   ```
+
+5. Open Ubuntu again. Get Sentinel and do the setup script:
+
+   ```sh
+   git clone https://github.com/linkf-64/sentinel.git ~/sentinel
+   cd ~/sentinel
+   ./scripts/setup.sh
+   ```
+
+   Keep Sentinel in your Linux home folder (`~`). Do not put it in `/mnt/c`, because file access there is much slower.
+
+6. Start Sentinel from the Ubuntu terminal:
+
+   ```sh
+   cd ~/sentinel
+   uv run python -m gui.app
+   ```
+
+The setup script finds WSL. It also does these steps for WSL:
+
+- It checks that systemd runs. New Ubuntu installs in WSL have systemd on. If it is off, the script tells you how to turn it on.
+- It installs the ALSA PulseAudio plugin, and it writes `~/.asoundrc`. Then the microphone and the speaker go through WSLg.
+- It accepts Docker Desktop, if you use Docker Desktop with WSL integration. You do not need Docker Desktop: the script can install Docker inside Ubuntu.
+
+If the microphone does not work, open Windows Settings > Privacy & security > Microphone, and turn on "Let desktop apps access your microphone".
+
+### Push-to-talk shortcut on Windows
+
+A Windows desktop shortcut can send the push-to-talk command into WSL.
+
+1. In Ubuntu, get the full path of `uv`:
+
+   ```sh
+   command -v uv
+   ```
+
+2. In PowerShell, get the name of your WSL distro with `wsl -l -v`.
+3. On the Windows desktop, right-click and select New > Shortcut.
+4. Type this as the location. Replace `Ubuntu-24.04`, `/home/me/.local/bin/uv` and `/home/me/sentinel` with your values:
+
+   ```
+   C:\Windows\System32\wsl.exe -d Ubuntu-24.04 -- /home/me/.local/bin/uv run --project /home/me/sentinel python -m voice.ptt toggle
+   ```
+
+5. Name it "Sentinel talk", and click Finish.
+6. Right-click the shortcut, and select Properties.
+7. Set "Shortcut key" (for example `Ctrl+Alt+Space`), and set "Run" to "Minimized". Click OK.
+8. Do steps 3 to 7 again with `kill` in place of `toggle`, for the kill switch.
+
+You can also use the Mic button and the Stop button in the Sentinel window.
+
+### Limits on Windows
+
+- Kali mode uses the Docker backend. The `vm` backend (libvirt) does not work in WSL.
+- With Docker Desktop, the lab network is inside Docker Desktop's own VM. The lab firewall script is not necessary there.
+- The voice delay can be higher than on Linux, because sound goes through WSLg.
 
 ## Use
 
@@ -101,17 +205,40 @@ uv run python main.py --text
 uv run python main.py --voice
 ```
 
-1. Start push-to-talk. Wayland has no global hotkey, so bind a KDE shortcut to `uv run python -m voice.ptt toggle`. Or use the Mic button in the GUI.
+1. Start push-to-talk. Wayland has no global hotkey, so bind a desktop shortcut to `uv run python -m voice.ptt toggle` (see [Push-to-talk shortcut](#push-to-talk-shortcut)). Or use the Mic button in the GUI.
 2. Speak.
 3. Start the same command again to stop. Sentinel transcribes, thinks and speaks.
 
 How to stop Sentinel:
 
 - In `push_to_talk` mode, "Sentinel, stop" is heard only after you press push-to-talk.
-- The instant kill switch is the PTT socket `kill` command (`uv run python -m voice.ptt kill`, bind it to a second KDE shortcut) or the Stop button in the GUI.
+- The instant kill switch is the PTT socket `kill` command (`uv run python -m voice.ptt kill`, bind it to a second shortcut) or the Stop button in the GUI.
 - In always-on modes (`wakeword`, `both`, `always`), "Sentinel, stop" works at any time.
 
-See `voice/README.md` for the shortcut steps.
+See `voice/README.md` for more about the push-to-talk socket.
+
+### Push-to-talk shortcut
+
+Desktop shortcuts do not always use your shell's `PATH`. So use the full path of `uv`. Get it with `command -v uv`. In the commands below, replace `/full/path/to/uv` and `/path/to/sentinel`.
+
+| Shortcut | Command |
+|---|---|
+| Talk (toggle) | `/full/path/to/uv run --project /path/to/sentinel python -m voice.ptt toggle` |
+| Kill switch | `/full/path/to/uv run --project /path/to/sentinel python -m voice.ptt kill` |
+
+KDE Plasma:
+
+1. Open System Settings > Keyboard > Shortcuts.
+2. Click Add New > Command or Script.
+3. Paste the Talk command, and set a key, for example `Ctrl+Alt+Space`.
+4. Do steps 2 and 3 again for the Kill switch command.
+
+GNOME (Ubuntu, Debian, Fedora):
+
+1. Open Settings > Keyboard > View and Customize Shortcuts > Custom Shortcuts.
+2. Click Add Shortcut (`+`).
+3. Type the name "Sentinel talk", paste the Talk command, and set a key.
+4. Do steps 2 and 3 again for the Kill switch command.
 
 ### Example requests
 
@@ -173,7 +300,17 @@ Do these steps only if you want the `vm` backend.
 1. Install libvirt and Virtual Machine Manager, then start libvirt:
 
    ```sh
+   # Arch / CachyOS
    sudo pacman -S libvirt qemu-desktop virt-manager dnsmasq
+   # Ubuntu / Debian
+   sudo apt install libvirt-daemon-system qemu-kvm virt-manager dnsmasq-base
+   # Fedora
+   sudo dnf install @virtualization
+   ```
+
+   Then start libvirt, and add yourself to the `libvirt` group:
+
+   ```sh
    sudo systemctl enable --now libvirtd
    sudo usermod -aG libvirt "$USER"
    ```

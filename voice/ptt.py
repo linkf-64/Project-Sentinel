@@ -25,9 +25,25 @@ def socket_path(cfg: dict[str, Any] | None = None) -> str:
     p = (cfg or {}).get("voice", {}).get("ptt_socket")
     if p:
         return str(p)
-    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/sentinel-{os.getuid()}"
+    return os.path.join(_runtime_dir(), "sentinel.sock")
+
+
+def _runtime_dir() -> str:
+    """The same folder for the app and for every shortcut that sends it a command.
+
+    /run/user/<uid> first: on WSL2 a terminal and a Windows `wsl.exe` shortcut can get different
+    XDG_RUNTIME_DIR values (or none), but both see /run/user/<uid> when systemd runs. On normal
+    Linux XDG_RUNTIME_DIR is that same folder."""
+    uid = os.getuid()
+    run = Path(f"/run/user/{uid}")
+    try:
+        if run.is_dir() and run.stat().st_uid == uid and os.access(run, os.W_OK):
+            return str(run)
+    except OSError:
+        pass
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/sentinel-{uid}"
     Path(rt).mkdir(mode=0o700, exist_ok=True)
-    return os.path.join(rt, "sentinel.sock")
+    return rt
 
 
 class PTTServer:
