@@ -9,6 +9,8 @@ Sentinel is a local, voice-driven security assistant. It operates offline on you
 
 Every network action goes through `scope.yaml`. Every action goes into `logs/audit.jsonl`.
 
+**Intended use:** authorized penetration testing of systems that you own or have written permission to test, CTFs, and lab practice. Do not use Sentinel against other systems.
+
 ## Models and Hugging Face
 
 The app and the fine-tuned models are also on Hugging Face: [linkf-64/Project-Sentinel](https://huggingface.co/linkf-64/Project-Sentinel).
