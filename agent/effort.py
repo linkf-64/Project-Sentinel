@@ -18,13 +18,14 @@ agent.effort.levels.<level> in config.yaml holds the overrides; medium = the nor
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
+
+from llm.client import NO_THINK_BODY, THINK_ON
 
 LEVELS = ("auto", "low", "medium", "high")
 LABELS = {"auto": "Auto", "low": "Low", "medium": "Medium", "high": "High"}
 FIXED = ("low", "medium", "high")
-THINK_ON = {"think": True, "reasoning_effort": "high"}
-THINK_OFF = {"think": False, "reasoning_effort": "none"}
 
 
 def default_effort(cfg: dict[str, Any]) -> str:
@@ -62,13 +63,11 @@ def apply_effort(cfg: dict[str, Any], level: str | None) -> dict[str, Any]:
         mc["tools"] = list(allow) if cur == "all" else [t for t in cur if t in set(allow)]
     if "think" in o:
         body = {k: v for k, v in (llm.get("extra_body") or {}).items() if k not in ("think", "reasoning_effort")}
-        llm["extra_body"] = {**body, **(THINK_ON if o["think"] else THINK_OFF)}
+        llm["extra_body"] = {**body, **(THINK_ON if o["think"] else NO_THINK_BODY)}
     return out
 
 
 # ---------------------------------------------------------------- auto: one level per question
-import re  # noqa: E402
-
 _GREETING = re.compile(r"^(hi|hey|hello|yo|thanks?|thank you|ok(ay)?|cool|nice|good (morning|night|evening)|"
                        r"bye|cheers|got it|sure|yes|no)\b[\s!.?]*\w{0,12}[\s!.?]*$", re.I)
 _HIGH = re.compile(

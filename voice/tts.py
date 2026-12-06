@@ -49,9 +49,9 @@ class _BaseTTS:
 
     def __init__(self, cfg: dict | None = None, sink: AudioSink | None = None):
         self.cfg = cfg or {}
-        t = self.cfg.get("voice", {}).get("tts", {})
-        self.speed = float(t.get("speed", 1.0))
-        self.sink: AudioSink = sink or SoundDeviceSink(t.get("output_device"))
+        self.tts_cfg: dict = self.cfg.get("voice", {}).get("tts", {})
+        self.speed = float(self.tts_cfg.get("speed", 1.0))
+        self.sink: AudioSink = sink or SoundDeviceSink(self.tts_cfg.get("output_device"))
         self._session: _Session | None = None
         self._lock = threading.Lock()
         self.last_timing: dict[str, float | None] = {}
@@ -180,7 +180,7 @@ class _BaseTTS:
                     break
                 try:
                     for audio, sr in self._synth(sent):
-                        if s.stop.is_set() or not _put(s.audio_q, (audio, sr), s.stop):
+                        if s.stop.is_set() or not _put(s.audio_q, (audio, sr, False), s.stop):
                             return
                 except Exception:  # noqa: BLE001 - skip this sentence, keep speaking the rest
                     log.exception("TTS synthesis failed for one sentence; skipped")
@@ -198,7 +198,7 @@ class _BaseTTS:
                     continue
                 if item is _END:
                     break
-                audio, sr, is_ack = item if len(item) == 3 else (*item, False)
+                audio, sr, is_ack = item
                 now = time.monotonic()
                 if s.t_first_audio is None:
                     s.t_first_audio = now
@@ -215,7 +215,7 @@ class _BaseTTS:
 class PiperTTS(_BaseTTS):
     def __init__(self, cfg: dict | None = None, sink: AudioSink | None = None, voice=None):
         super().__init__(cfg, sink)
-        t = self.cfg.get("voice", {}).get("tts", {})
+        t = self.tts_cfg
         if voice is None:
             from piper import PiperVoice
             from core.config import resolve
@@ -242,7 +242,7 @@ class KokoroTTS(_BaseTTS):
 
     def __init__(self, cfg: dict | None = None, sink: AudioSink | None = None):
         super().__init__(cfg, sink)
-        t = self.cfg.get("voice", {}).get("tts", {})
+        t = self.tts_cfg
         from kokoro_onnx import Kokoro
         from core.config import resolve
         d = Path(resolve(t.get("kokoro_dir", "models/kokoro")))

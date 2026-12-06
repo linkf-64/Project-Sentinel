@@ -6,8 +6,6 @@ import shlex
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
-from core.interfaces import ToolResult
-
 from .cmdscan import ambiguous_ip
 from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
 

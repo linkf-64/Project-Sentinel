@@ -11,13 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config, resolve
-
-
-def clean_text(s: Any) -> Any:
-    """Make a string storable: lone surrogates (os.fsdecode output) become '?'. Non-strings pass through."""
-    if isinstance(s, str):
-        return s.encode("utf-8", errors="replace").decode("utf-8")
-    return s
+from core.text import clean_text
 
 
 class History:

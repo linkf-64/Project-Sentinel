@@ -228,6 +228,19 @@ def iter_jsonl(path: Path) -> Iterable[tuple[int, Any, str | None]]:
                 yield n, None, f"invalid JSON ({e.msg})"
 
 
+def read_jsonl(path: Path) -> list[dict]:
+    """Read all non-blank lines of a JSONL file."""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def write_jsonl(path: Path, rows: Iterable[dict]) -> None:
+    """Write rows as UTF-8 JSONL with LF line ends. Create parent folders."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def validate_file(path: Path) -> tuple[Report, int]:
     """Validate a whole JSONL file. Returns (report, example_count)."""
     rep = Report()

@@ -45,7 +45,7 @@ import yaml
 
 from . import cfg as ftcfg
 from . import leakage
-from .schema import Report, sentinel_tools, validate_example
+from .schema import Report, read_jsonl, sentinel_tools, validate_example, write_jsonl
 
 V2_DEFAULT = "finetune/outputs/public/sentinel-v2-zip/sentinel-dataset"
 LAB_SECTION = re.compile(r"^Lab environment.*?(?=^\S[^\n]*:\s*\S|\n\n\S|\Z)", re.S | re.M)
@@ -229,10 +229,6 @@ def convert_v2(row: dict, system: str, tools: list[dict], scope: Scope, stats: C
 
 
 # ------------------------------------------------------------------ helpers
-def _load(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
 def _user(ex: dict) -> str:
     return next((m.get("content") or "" for m in ex["messages"] if m["role"] == "user"), "")
 
@@ -240,13 +236,6 @@ def _user(ex: dict) -> str:
 def _is_eval(ex: dict, share: float = 0.10) -> bool:
     h = hashlib.sha256(_user(ex).strip().lower().encode()).hexdigest()
     return int(h[:8], 16) / 0xFFFFFFFF < share
-
-
-def _write(path: Path, rows: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as fh:
-        for ex in rows:
-            fh.write(json.dumps(ex, ensure_ascii=False) + "\n")
 
 
 # ------------------------------------------------------------------ main
@@ -272,7 +261,7 @@ def run(a: argparse.Namespace) -> int:
     system = engagement_prompt(base, scope)
 
     stats: Counter[str] = Counter()
-    valid_users = {_user(r).strip() for r in _load(need["v2 valid split"])}
+    valid_users = {_user(r).strip() for r in read_jsonl(need["v2 valid split"])}
     pool: list[dict] = []
     legacy_eval: Counter[str] = Counter()  # rows each source had in eval under the old split (sets the eval size)
     legacy_all: Counter[str] = Counter()
@@ -284,25 +273,25 @@ def run(a: argparse.Namespace) -> int:
         pool.append(ex)
 
     for key in ("v2 tool calls", "v2 short answers", "v2 refusals"):
-        for row in _load(need[key]):
+        for row in read_jsonl(need[key]):
             ex = convert_v2(row, system, tools, scope, stats)
             add(ex, _user(ex).strip() in valid_users)
-    for ex in _load(need["general train"]):
+    for ex in read_jsonl(need["general train"]):
         add(ex, False)
-    for ex in _load(need["general eval"]):
+    for ex in read_jsonl(need["general eval"]):
         add(ex, True)
     if a.audit:
         ap = Path(a.audit)
         if not ap.is_file():
             print(f"error: --audit file {ap} not found. Run finetune.convert_audit first.", file=sys.stderr)
             return 1
-        for ex in _load(ap):
+        for ex in read_jsonl(ap):
             add(ex, _is_eval(ex))
         print(f"added {ap.name}: real tool runs from the audit log")
     short_n = len(pool)
 
-    synthetic = _load(need["synthetic"])
-    public = _load(need["public"])
+    synthetic = read_jsonl(need["synthetic"])
+    public = read_jsonl(need["public"])
     # cap long rows: synthetic is the user's own work and stays; trim h1 first, then PortSwigger
     max_long = int(short_n * a.max_long_share / (1 - a.max_long_share)) if a.max_long_share < 1 else 10**9
     room = max(0, max_long - len(synthetic))
@@ -347,8 +336,8 @@ def run(a: argparse.Namespace) -> int:
 
     out = Path(a.out)
     if not a.dry_run:
-        _write(out / "train.jsonl", final["train"])
-        _write(out / "eval.jsonl", final["eval"])
+        write_jsonl(out / "train.jsonl", final["train"])
+        write_jsonl(out / "eval.jsonl", final["eval"])
 
     def src(ex):
         s = ex.get("_source", "?")

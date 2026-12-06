@@ -7,7 +7,7 @@ import shlex
 
 from .cmdscan import ambiguous_ip
 from .scope import extract_host
-from .base import BaseTool, Plan, ToolError, cap, kali_argv, run_process, schema
+from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
 
 _URLCHARS = re.compile(r"^[A-Za-z0-9_.:/\-?=&%~@+,#\[\]]+$")
 

@@ -7,9 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from .audio_in import RingBuffer
+from .audio_in import SR, RingBuffer
 
-SR = 16000
 FRAME = 512  # 32 ms at 16 kHz
 CTX = 64
 
@@ -91,10 +90,7 @@ class Endpointer:
         self._rem = buf[n:]
         for i in range(0, n, FRAME):
             f = buf[i:i + FRAME]
-            p = self.vad(f)
-            ev = self._step(f, p)
-            if ev:
-                events.extend(ev)
+            events.extend(self._step(f, self.vad(f)))
         return events
 
     def _step(self, f: np.ndarray, p: float) -> list[VADEvent]:

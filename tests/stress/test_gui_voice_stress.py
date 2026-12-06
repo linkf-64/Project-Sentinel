@@ -2248,7 +2248,7 @@ def test_state_huge_file_loads_fast(tmp_path):
 
 
 def test_soft_breaks_leave_normal_tokens_and_copy_is_clean(app):
-    from gui.app import Bubble, soft_breaks
+    from gui.chat import Bubble, soft_breaks
     sha = "a" * 128
     assert soft_breaks(f"hash {sha} ok") == f"hash {sha} ok"
     long = "B" * 1000

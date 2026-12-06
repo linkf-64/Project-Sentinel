@@ -39,8 +39,8 @@ import yaml
 from core.config import ROOT
 from core.interfaces import ToolResult
 
-from .cmdscan import NET_PROGS, WRAPPERS, base as _base, is_net_prog, unwrap
-from .base import (BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, netscan, run_process,
+from .cmdscan import NET_PROGS, base as _base, is_net_prog, unwrap
+from .base import (BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, netscan, run_process,
                    schema)
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
@@ -269,10 +269,7 @@ class CommandPlugin(BaseTool):
             lines = text.splitlines()
             if len(lines) > self._max_lines:
                 text = "\n".join(lines[:self._max_lines]) + f"\n... [{len(lines) - self._max_lines} more lines]"
-        r = self.finish(p, f"Done. {first}", output=text)
-        if p.returncode and not p.timed_out and not p.aborted:
-            r.output = cap(p.stdout + p.stderr)
-        return r
+        return self.finish_command(p, f"Done. {first}", text)
 
 
 # ---------------------------------------------------------------- Python plugins
@@ -345,11 +342,6 @@ def load_plugins(cfg: dict, confirmer, scope, audit, taken: set[str] | None = No
             taken.add(t.name)
             tools.append(t)
     return tools
-
-
-def mode_allows(tool: Any, mode: str) -> bool:
-    modes = getattr(tool, "modes", None)
-    return not modes or mode in modes
 
 
 def host_hints(tools: list) -> dict[str, str]:

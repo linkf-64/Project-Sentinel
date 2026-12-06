@@ -16,9 +16,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.config import ROOT, load_config, resolve
+from core.config import load_config, resolve
 
 CONFIRM_TIMEOUT_S = 120.0
+_MODES = ["regular", "kali"]  # a model choice without "modes" works in every mode
 
 
 class EngineBusy(RuntimeError):
@@ -133,7 +134,15 @@ def ollama_root(cfg: dict) -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
-def _compact_args(raw: Any, limit: int = 160) -> str:
+def _allowed_models(cfg: dict, mode: str) -> list[str] | None:
+    """Model names from llm.choices that work in `mode`, or None when the config has no choices (all allowed)."""
+    choices = cfg["llm"].get("choices") or []
+    if not choices:
+        return None
+    return [c["name"] for c in choices if mode in (c.get("modes") or _MODES)]
+
+
+def compact_args(raw: Any, limit: int = 160) -> str:
     try:
         d = json.loads(raw) if isinstance(raw, str) else raw
     except (ValueError, TypeError):
@@ -182,6 +191,8 @@ class Engine:
         self._voice_on = False
         self._voice_q: queue.Queue[str | None] = queue.Queue()
         self._confirming = False
+        self._ack_next = False  # the next spoken reply starts with a short pre-made phrase
+        self._kali_starting = False
         try:
             self.history.prune_empty(keep=session_id)
         except Exception:  # noqa: BLE001  (cleanup only; never block start)
@@ -288,7 +299,7 @@ class Engine:
 
     def ensure_kali(self, on_status: Callable[[str], None], on_done: Callable[[bool, str], None]) -> None:
         """Start the Kali box (and lab) in a background thread; report through the callbacks."""
-        if getattr(self, "_kali_starting", False):
+        if self._kali_starting:
             return
         self._kali_starting = True
         cfg = self.cfg
@@ -344,11 +355,7 @@ class Engine:
 
     def delete_session(self, sid: str) -> str:
         """Delete a chat. When it is the open chat, a new empty chat opens. Returns the open session id."""
-        self._require_idle()
-        self.history.delete_session(sid)
-        if sid == self.session_id:
-            self._build_session(None)
-        return self.session_id
+        return self.delete_sessions([sid])
 
     # ---- model choices (llm.choices in config.yaml)
     def model_choices(self, installed: list[str] | None = None) -> list[dict]:
@@ -361,20 +368,15 @@ class Engine:
             return [{"label": n, "name": n, "allowed": True, "installed": True} for n in names]
         out = []
         for c in ch:
-            modes = c.get("modes") or ["regular", "kali"]
             out.append({"label": c.get("label") or c["name"], "name": c["name"],
-                        "allowed": self.mode in modes,
+                        "allowed": self.mode in (c.get("modes") or _MODES),
                         "installed": installed is None
                         or _norm_model(c["name"]) in {_norm_model(n) for n in installed}})
         return out
 
     def allowed_models(self, mode: str | None = None) -> list[str] | None:
         """Model names allowed in `mode`, or None when there is no llm.choices list (all allowed)."""
-        ch = self.cfg["llm"].get("choices") or []
-        if not ch:
-            return None
-        mode = mode or self.mode
-        return [c["name"] for c in ch if mode in (c.get("modes") or ["regular", "kali"])]
+        return _allowed_models(self.cfg, mode or self.mode)
 
     def model_label(self, name: str | None = None) -> str:
         name = name or self.model
@@ -485,7 +487,7 @@ class Engine:
                     out.append({"role": "assistant", "text": content})
                 for tc in m.get("tool_calls") or []:
                     fn = tc.get("function", {})
-                    out.append({"role": "tool", "text": f"{fn.get('name', '?')}({_compact_args(fn.get('arguments'))})"})
+                    out.append({"role": "tool", "text": f"{fn.get('name', '?')}({compact_args(fn.get('arguments'))})"})
         return out
 
     # ---- turns
@@ -513,7 +515,7 @@ class Engine:
             self._idle.set()
             return
         tts = self._tts if self.speak_replies else None
-        ack, self._ack_next = getattr(self, "_ack_next", False), False
+        ack, self._ack_next = self._ack_next, False
         self._set_state("thinking")
         try:
             if tts is None:
@@ -582,6 +584,9 @@ class Engine:
         self.confirmer.cancel_pending()
         if self.session is not None:
             self.session.stop()  # cancel first: the turn thread must not queue a new sentence for the TTS
+        self._stop_tts()
+
+    def _stop_tts(self) -> None:
         if self._tts is not None:
             try:
                 self._tts.stop()
@@ -602,9 +607,6 @@ class Engine:
             return []
         return [{"citation": h.citation, "score": h.score, "snippet": h.snippet.strip(), "path": h.path}
                 for h in idx.search(query, k)]
-
-    def notes_count(self) -> int:
-        return self._notes().count()
 
     def reindex_notes(self, full: bool = False) -> dict:
         return self._notes().reindex(full=full)
@@ -639,7 +641,6 @@ class Engine:
         except OSError as e:
             return f"Cannot read scope file: {e}"
 
-    # ---- models
     # ---- keep the model loaded (Ollama), so the first reply does not wait for a model load
     def _prefill_body(self) -> dict | None:
         """A 1-token request with the session's real system prompt and tool schemas. Ollama keeps the
@@ -838,11 +839,7 @@ class Engine:
         if lst is not None:
             lst.close()
         self._voice_q.put(None)
-        if self._tts is not None:
-            try:
-                self._tts.stop()
-            except Exception:  # noqa: BLE001
-                pass
+        self._stop_tts()
         if not self._busy.is_set():
             self._set_state("idle")
 
@@ -872,7 +869,8 @@ def _snippet(text: str, query: str, width: int = 110) -> str:
 
 
 def create_engine(config_path: str | None = None, model: str | None = None, session_id: str | None = None,
-                  mode: str | None = None, effort: str | None = None) -> Engine:
+                  mode: str | None = None, effort: str | None = None, keep_warm: bool = True) -> Engine:
+    """Engine from config.yaml with the CLI overrides. keep_warm=False: the caller starts it later."""
     cfg = load_config(config_path)
     if effort:
         cfg["agent"].setdefault("effort", {})["default"] = effort
@@ -883,13 +881,11 @@ def create_engine(config_path: str | None = None, model: str | None = None, sess
     if cfg["agent"].get("lock_mode"):  # e.g. the Kali VM: always Kali mode
         cfg["agent"]["mode"] = cfg["agent"]["lock_mode"]
     m = cfg["agent"].get("mode") or "kali"
-    allowed = [c["name"] for c in cfg["llm"].get("choices") or [] if m in (c.get("modes") or ["regular", "kali"])]
+    allowed = _allowed_models(cfg, m)
     if allowed and cfg["llm"]["model"] not in allowed:  # e.g. --mode kali: only Sentinel Heretic
         cfg["llm"]["model"] = allowed[0]
     e = Engine(cfg, session_id=session_id)
-    if cfg["llm"].get("keep_warm", True):
+    if keep_warm and cfg["llm"].get("keep_warm", True):
         e.start_keep_warm()
     return e
 
-
-__all__ = ["Engine", "EngineBusy", "GuiConfirmer", "create_engine", "ROOT"]

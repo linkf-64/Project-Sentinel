@@ -16,9 +16,12 @@ import argparse
 import json
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+
+from rich.console import Console
+from rich.table import Table
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,9 +127,6 @@ def local_time(value: str | None) -> str:
 
 
 def print_table(entries: list[dict]) -> None:
-    from rich.console import Console
-    from rich.table import Table
-
     t = Table(show_lines=False, header_style="bold")
     for col in ("#", "time", "tool", "risk", "args", "scope", "status", "secs"):
         t.add_column(col, overflow="fold")
@@ -142,8 +142,6 @@ def print_table(entries: list[dict]) -> None:
 
 
 def print_detail(e: dict) -> None:
-    from rich.console import Console
-
     c = Console()
     c.print(f"[bold]Entry #{e['_n']}[/]  {local_time(e.get('timestamp'))}")
     for key in ("tool", "risk", "scope_decision", "confirmed", "exit_code", "duration_s", "command"):

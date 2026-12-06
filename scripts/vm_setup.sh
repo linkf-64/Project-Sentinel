@@ -20,9 +20,8 @@ virsh -c "$URI" dominfo "$VM" >/dev/null 2>&1 \
     || { echo "no VM named '$VM' at $URI (see: virsh -c $URI list --all)" >&2; exit 1; }
 [ "$(virsh -c "$URI" domstate "$VM" 2>/dev/null)" = "running" ] \
     || { echo "start the VM first: virsh -c $URI start $VM" >&2; exit 1; }
-ip=$(virsh -c "$URI" domifaddr "$VM" --source lease 2>/dev/null \
-     | awk '/ipv4/ {split($4, a, "/"); print a[1]}' | grep -v '^172\.30\.' | head -1 || true)
-[ -n "${ip:-}" ] || { echo "VM $VM has no NAT address yet. Wait for it to boot, then try again." >&2; exit 1; }
+ip="$(vm_nat_ip)"
+[ -n "$ip" ] || { echo "VM $VM has no NAT address yet. Wait for it to boot, then try again." >&2; exit 1; }
 
 if [ ! -f "$KEY" ]; then
     echo "making SSH key $KEY"

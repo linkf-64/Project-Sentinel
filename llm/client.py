@@ -84,6 +84,7 @@ class ThinkOverflow(Exception):
     """The model thought for longer than agent.quick.max_think_chars before it said anything."""
 
 
+THINK_ON = {"think": True, "reasoning_effort": "high"}
 NO_THINK_BODY = {"think": False, "reasoning_effort": "none"}
 NO_THINK_NOTE = "Answer directly now. Do not reason step by step."
 
@@ -109,8 +110,8 @@ def tool_names(tools: list[dict] | None) -> set[str] | None:
         return None
     names = set()
     for t in tools:
-        fn = t.get("function") if isinstance(t, dict) else None
-        n = (fn or t).get("name") if isinstance(fn or t, dict) else None
+        fn = (t.get("function") or t) if isinstance(t, dict) else None
+        n = fn.get("name") if isinstance(fn, dict) else None
         if isinstance(n, str) and n:
             names.add(n)
     return names
@@ -147,7 +148,8 @@ def _cid() -> str:
     return "call_" + uuid.uuid4().hex[:12]
 
 
-def _json_objects(text: str) -> Iterator[Any]:
+def _json_objects(text: str) -> Iterator[tuple[Any, int, int]]:
+    """Every JSON value that starts at a "{" in text, as (value, start, end)."""
     dec = json.JSONDecoder()
     i = 0
     while True:
@@ -159,7 +161,7 @@ def _json_objects(text: str) -> Iterator[Any]:
         except json.JSONDecodeError:
             i += 1
             continue
-        yield obj
+        yield obj, i, end
         i = end
 
 
@@ -176,7 +178,7 @@ def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str
 
     for m in re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S):
         found = False
-        for obj in _json_objects(m.group(1)):
+        for obj, _, _ in _json_objects(m.group(1)):
             c = _coerce_call(obj, known)
             if c:
                 calls.append(c)
@@ -187,7 +189,7 @@ def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str
         if any(s <= m.start() < e for s, e in spans):
             continue
         found = False
-        for obj in _json_objects(m.group(1)):
+        for obj, _, _ in _json_objects(m.group(1)):
             c = _coerce_call(obj, known, need_args=True)
             if c:
                 calls.append(c)
@@ -195,19 +197,11 @@ def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str
         if found:
             spans.append(m.span())
     if not calls:
-        dec = json.JSONDecoder()
-        i = 0
-        while (i := text.find("{", i)) >= 0:
-            try:
-                obj, end = dec.raw_decode(text, i)
-            except json.JSONDecodeError:
-                i += 1
-                continue
+        for obj, start, end in _json_objects(text):
             c = _coerce_call(obj, known, need_args=True) if isinstance(obj, dict) and ("tool" in obj or "name" in obj) else None
             if c:
                 calls.append(c)
-                spans.append((i, end))
-            i = end
+                spans.append((start, end))
     rest = text
     for s, e in sorted(spans, reverse=True):
         rest = rest[:s] + rest[e:]
@@ -360,7 +354,7 @@ class OpenAICompatLLM:
         body = extra_body if extra_body is not None else self.extra_body
         if extra_body is None and "think" in self._turn:
             body = {k: v for k, v in (body or {}).items() if k not in ("think", "reasoning_effort")}
-            body.update(NO_THINK_BODY if not self._turn["think"] else {"think": True, "reasoning_effort": "high"})
+            body.update(THINK_ON if self._turn["think"] else NO_THINK_BODY)
         if body:
             kw["extra_body"] = body
         return kw
@@ -463,17 +457,14 @@ class OpenAICompatLLM:
                 args = {"_raw": args}
             calls.append({"id": s["id"] or _cid(), "name": s["name"], "arguments": args})
 
-        if hold is not None:
+        if hold is not None and not calls:  # native calls win: held JSON-ish text is dropped then
             leftover = hold.rest()
-            if calls:
-                pass  # native calls win; drop any held JSON-ish text
-            else:
-                prose, parsed = parse_text_tool_calls(leftover, tool_names(tools))
-                if parsed:
-                    calls = parsed
-                    if prose.strip():
-                        yield {"content": prose}
-                elif leftover:
-                    yield {"content": leftover}
+            prose, parsed = parse_text_tool_calls(leftover, tool_names(tools))
+            if parsed:
+                calls = parsed
+                if prose.strip():
+                    yield {"content": prose}
+            elif leftover:
+                yield {"content": leftover}
         if calls:
             yield {"tool_calls": calls}

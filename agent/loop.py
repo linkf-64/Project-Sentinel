@@ -10,6 +10,7 @@ from typing import Any
 
 from agent.prompts import load_system_prompt, quick_cfg, with_skills, with_tools
 from core.interfaces import LLM, Tool, ToolResult
+from core.text import clean_text
 
 NUDGE = ("[system note] Summarize the tool results above for the user in two or three "
          "spoken sentences, then suggest the next step.")
@@ -68,12 +69,13 @@ def is_context_overflow(e: BaseException) -> bool:
     return "context" in msg and any(w in msg for w in ("exceed", "too long", "maximum context", "context length"))
 
 
-def clean_text(s: Any) -> Any:
-    """Lone surrogates (os.fsdecode output) cannot be encoded to UTF-8 (SQLite, JSON over HTTP): use '?'."""
-    return s.encode("utf-8", errors="replace").decode("utf-8") if isinstance(s, str) else s
-
-
 INTERRUPTED = "interrupted"
+_NOT_QUESTION = (SUMMARY_TAG, "Tool result for ", "[system note]")
+
+
+def _is_question(m: dict) -> bool:
+    """A real user question: not a summary, a fallback tool result or a system note."""
+    return m.get("role") == "user" and not str(m.get("content") or "").startswith(_NOT_QUESTION)
 
 
 def sanitize_history(msgs: list[dict]) -> list[dict]:
@@ -171,15 +173,12 @@ class Agent:
         self.max_chars = cfg["agent"].get("max_tool_output_chars", 6000)
         self.fallback = cfg["llm"].get("tool_calling", "auto") == "json_fallback"
         self.schemas = [t.schema for t in tools]
-        sp = system_prompt if system_prompt is not None else load_system_prompt(cfg)
-        sp = with_skills(sp, cfg)
-        self._base_prompt = sp
+        self._base_prompt = with_skills(system_prompt if system_prompt is not None else load_system_prompt(cfg), cfg)
         self.tool_rounds = int(quick_cfg(cfg).get("tool_rounds") or 0)  # 0 = no limit
-        if self.fallback and self.schemas:
-            sp = with_tools(sp, self.schemas)
-        self.system = {"role": "system", "content": sp}
+        self._update_system()
         self.messages: list[dict] = sanitize_history(history) if history else []
         self.cut_current = False  # the current user message was cut to fit the context window
+        self._turn_start: int | None = None  # index of the current question in self.messages
         self._summaries: list[str] = []
         self.turn: dict[str, Any] = {}   # per-question overrides (auto effort); see set_turn
 
@@ -193,9 +192,11 @@ class Agent:
         keep = [t for t in tools if t.name not in off]
         self.tools = {t.name: t for t in keep}
         self.schemas = [t.schema for t in keep]
-        sp = self._base_prompt
-        if self.fallback and self.schemas:
-            sp = with_tools(sp, self.schemas)
+        self._update_system()
+
+    def _update_system(self) -> None:
+        """Build the system message; json_fallback adds the tool descriptions to it."""
+        sp = with_tools(self._base_prompt, self.schemas) if self.fallback and self.schemas else self._base_prompt
         self.system = {"role": "system", "content": sp}
 
     def set_turn(self, profile: dict[str, Any] | None) -> None:
@@ -218,8 +219,6 @@ class Agent:
                 msgs[i] = {**msgs[i], "content": f"{msgs[i].get('content') or ''}\n\n{note}"}
         return [self.system, *msgs]
 
-    _turn_start: int | None = None
-
     # ------------------------------------------------------------ tools
     def _format_result(self, res: ToolResult) -> str:
         out = clean_text(res.output or "")
@@ -238,12 +237,8 @@ class Agent:
 
     # ------------------------------------------------------------ long chats
     def history_chars(self) -> int:
-        n = 0
-        for m in self.messages:
-            n += len(str(m.get("content") or ""))
-            if m.get("tool_calls"):
-                n += len(json.dumps(m["tool_calls"]))
-        return n
+        return sum(len(str(m.get("content") or "")) + (len(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
+                   for m in self.messages)
 
     def compact(self, max_chars: int = 6000, keep_turns: int = 2) -> bool:
         """If the history is longer than max_chars, replace all but the last keep_turns questions (with
@@ -251,9 +246,7 @@ class Agent:
         stays valid. Returns True if it compacted."""
         if self.history_chars() <= max_chars:
             return False
-        starts = [i for i, m in enumerate(self.messages) if m.get("role") == "user"
-                  and not str(m.get("content") or "").startswith(SUMMARY_TAG)
-                  and not str(m.get("content") or "").startswith(("Tool result for ", "[system note]"))]
+        starts = [i for i, m in enumerate(self.messages) if _is_question(m)]
         if len(starts) <= keep_turns:
             return False
         cut = starts[-keep_turns]
@@ -300,9 +293,7 @@ class Agent:
         Returns True if it cut something."""
         i = self._turn_start
         if not isinstance(i, int) or not (0 <= i < len(self.messages)) or self.messages[i].get("role") != "user":
-            i = next((k for k in range(len(self.messages) - 1, -1, -1) if self.messages[k].get("role") == "user"
-                      and not str(self.messages[k].get("content") or "").startswith(
-                          (SUMMARY_TAG, "Tool result for ", "[system note]"))), None)
+            i = next((k for k in range(len(self.messages) - 1, -1, -1) if _is_question(self.messages[k])), None)
         if i is None:
             return False
         c = self.messages[i].get("content")
@@ -391,9 +382,7 @@ class Agent:
                 for delta in stream:
                     if cancelled():
                         stream.close()
-                        if text:
-                            self.messages.append({"role": "assistant", "content": text})
-                        return "".join(spoken)
+                        break
                     if delta.get("content"):
                         text += delta["content"]
                         spoken.append(delta["content"])
@@ -405,7 +394,7 @@ class Agent:
                             spoken.append("\n")
                             on_text("\n")
                         calls.extend(delta["tool_calls"])
-                if cancelled():  # stopped while the model was still loading or thinking (no delta yet)
+                if cancelled():  # stopped during the stream, or while the model was still loading (no delta yet)
                     if text:
                         self.messages.append({"role": "assistant", "content": text})
                     return "".join(spoken)

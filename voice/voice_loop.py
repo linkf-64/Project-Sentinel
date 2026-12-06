@@ -65,7 +65,7 @@ def listen_loop(listener, texts: "queue.Queue", console) -> None:
         texts.put(LISTEN_FAILED)
 
 
-def run_voice_loop(cfg: dict[str, Any], session_id: str | None, Session, console, **_: Any) -> None:
+def run_voice_loop(cfg: dict[str, Any], session_id: str | None, Session, console) -> None:
     from main import text_bridge
     from memory.history import History
     from voice.listener import Listener
@@ -128,9 +128,11 @@ def run_voice_loop(cfg: dict[str, Any], session_id: str | None, Session, console
             tts.speak_stream(chunks, ack=True)
             t.join()
             lt = tts.last_timing
-            f = lambda t: f"{t - t_heard:.2f}s" if t else "n/a"  # noqa: E731
-            console.print(f"\n[dim]after transcription: first sound {f(lt.get('first_audio'))}, "
-                          f"answer {f(lt.get('first_answer_audio'))}[/dim]")
+            def since(t: float | None) -> str:
+                return f"{t - t_heard:.2f}s" if t else "n/a"
+
+            console.print(f"\n[dim]after transcription: first sound {since(lt.get('first_audio'))}, "
+                          f"answer {since(lt.get('first_answer_audio'))}[/dim]")
     except KeyboardInterrupt:
         console.print("\n[dim]bye[/dim]")
     finally:

@@ -1,6 +1,6 @@
 # Source this file: it sets VM, URI, USER_NAME, KEY and KNOWN from tools.kali.vm in
 # config.yaml + config.local.yaml (each user's own VM settings). SENTINEL_VM, SENTINEL_LIBVIRT_URI
-# and SENTINEL_VM_USER override them.
+# and SENTINEL_VM_USER override them. It also defines vm_nat_ip.
 # shellcheck shell=bash
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _PY="$_ROOT/.venv/bin/python"
@@ -23,3 +23,8 @@ USER_NAME="${SENTINEL_VM_USER:-$_CFG_USER_NAME}"
 KEY="${_CFG_KEY/#\~/$HOME}"
 KNOWN="${_CFG_KNOWN/#\~/$HOME}"
 unset _CFG_VM _CFG_URI _CFG_USER_NAME _CFG_KEY _CFG_KNOWN _PY
+
+vm_nat_ip() {  # NAT address of the VM (not the lab address 172.30.0.x); empty if there is none
+    virsh -c "$URI" domifaddr "$VM" --source lease 2>/dev/null \
+        | awk '/ipv4/ {split($4, a, "/"); print a[1]}' | grep -v '^172\.30\.' | head -1 || true
+}
