@@ -322,7 +322,7 @@ hf_model() {  # hf_model sentinel-ft -> download the GGUF, check it, ollama crea
       || { rm -f "$gguf.part"; warn "$name.gguf checksum is wrong; deleted it"; return 1; }
     mv "$gguf.part" "$gguf"
   fi
-  sed "s|^FROM .*|FROM $ROOT/$gguf|" "data/ollama/$name.Modelfile" > "$mf"
+  sed "s|^FROM .*|FROM \"$ROOT/$gguf\"|" "data/ollama/$name.Modelfile" > "$mf"
   if ollama create "$name" -f "$mf"; then
     rm -f "$gguf" "$mf"   # Ollama keeps its own copy
     ok "made Ollama model $name"

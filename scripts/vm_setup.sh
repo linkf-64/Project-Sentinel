@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY="uv run --frozen -q python"
+PY=("$ROOT/.venv/bin/python"); [ -x "${PY[0]}" ] || PY=(uv run --frozen -q python)
 
 . "$ROOT/scripts/vm_settings.sh"      # current values (defaults or your config.local.yaml)
 
@@ -33,7 +33,7 @@ ssh-copy-id -i "$KEY.pub" -o UserKnownHostsFile="$KNOWN" -o StrictHostKeyCheckin
 ssh -i "$KEY" -o UserKnownHostsFile="$KNOWN" -o BatchMode=yes -o IdentitiesOnly=yes "$USER_NAME@$ip" true \
     || { echo "key login to $USER_NAME@$ip failed" >&2; exit 1; }
 
-SENTINEL_SET_VM="$VM" SENTINEL_SET_USER="$USER_NAME" $PY - <<'EOF'
+SENTINEL_SET_VM="$VM" SENTINEL_SET_USER="$USER_NAME" "${PY[@]}" - <<'EOF'
 import os, yaml
 from pathlib import Path
 p = Path("config.local.yaml")

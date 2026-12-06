@@ -21,7 +21,7 @@ Description=Sentinel: SSH tunnel so the Kali VM can use the laptop's Ollama and 
 After=network-online.target
 
 [Service]
-ExecStart=$ROOT/scripts/vm_tunnel.sh
+ExecStart="$ROOT/scripts/vm_tunnel.sh"
 Restart=always
 RestartSec=15
 
