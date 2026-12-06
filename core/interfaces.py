@@ -1,15 +1,9 @@
-"""Shared interface contracts. Every module implements against these.
-
-Owned by the orchestrator — subagents must not change this file without
-asking. If a contract needs to change, propose it in the task report.
-"""
+"""Shared interface contracts: ToolResult, LLM, Tool, Confirmer."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
-
-import numpy as np
 
 Risk = Literal["read", "write", "network_active", "destructive"]
 
@@ -32,17 +26,6 @@ class ToolResult:
     data: dict[str, Any] = field(default_factory=dict)
     blocked: bool = False
     needs_confirmation: bool = False
-
-
-@runtime_checkable
-class STT(Protocol):
-    def transcribe(self, audio: np.ndarray, sr: int) -> str: ...
-
-
-@runtime_checkable
-class TTS(Protocol):
-    def speak_stream(self, text_chunks: Iterator[str]) -> None: ...
-    def stop(self) -> None: ...  # barge-in / kill switch
 
 
 @runtime_checkable

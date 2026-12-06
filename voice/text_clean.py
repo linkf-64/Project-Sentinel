@@ -18,6 +18,9 @@ _CAP_REQUIRED = {"etc", "no", "st", "al", "ca", "inc", "fig"}
 _ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad]")
 
+# Markdown line markers, removed in this order: heading, quote, bullet, task box.
+_LINE_PREFIXES = [re.compile(p) for p in (r"^#{1,6}\s*", r"^(>\s*)+", r"^[-*+\u2022]\s+", r"^\[[ xX]\]\s+")]
+
 _TERM_RE = re.compile(r"[.!?]+[\"')\]*]*(?=\s)|\n")
 _CLAUSE_RE = re.compile(r"[,;:\u2014\u2013](?=\s)|\s-\s")
 _LIST_NUM_RE = re.compile(r"^[\s>*#|-]*\d{1,3}[.)]$")
@@ -44,10 +47,8 @@ def clean_for_speech(text: str) -> str:
             s = ", ".join(cells)
         if re.fullmatch(r"([-*_=])\1{2,}", s.replace(" ", "")):
             continue  # horizontal rule
-        s = re.sub(r"^#{1,6}\s*", "", s)
-        s = re.sub(r"^(>\s*)+", "", s)
-        s = re.sub(r"^[-*+\u2022]\s+", "", s)
-        s = re.sub(r"^\[[ xX]\]\s+", "", s)
+        for prefix in _LINE_PREFIXES:
+            s = prefix.sub("", s)
         lines.append(s)
     t = " ".join(lines)
     t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)          # images -> alt
@@ -115,7 +116,6 @@ class SentenceSplitter:
                     break
                 self._buf = self._buf[i + 3:]
                 self._in_fence = False
-                # drop remainder of the closing fence line (rare trailing chars)
                 continue
             i = self._buf.find("```")
             if i >= 0:
@@ -155,21 +155,20 @@ class SentenceSplitter:
                 break
             end = m.end()
             cand = buf[start:end]
-            if m.group() != "\n":
-                # need the following char to be present (lookahead ensures whitespace)
+            nxt = ""
+            line_break = m.group() == "\n"
+            if not line_break:
                 nxt = buf[end:].lstrip()
-                if "\n" in buf[end:len(buf) - len(nxt)]:
-                    # a line break right after the terminator decides it at once (the agent loop sends
-                    # "\n" before a tool call so the announcement is spoken while the tool runs)
-                    if _LIST_NUM_RE.match(cand.strip()):
-                        pos = end
-                        continue
-                elif not nxt:
-                    break  # undecided until more text arrives
-                elif self._is_false_boundary(cand, nxt):
+                # a line break right after the terminator decides it at once (the agent loop sends
+                # "\n" before a tool call so the announcement is spoken while the tool runs)
+                line_break = "\n" in buf[end:len(buf) - len(nxt)]
+            if line_break:
+                if _LIST_NUM_RE.match(cand.strip()):
                     pos = end
                     continue
-            elif _LIST_NUM_RE.match(cand.strip()):
+            elif not nxt:
+                break  # undecided until more text arrives
+            elif self._is_false_boundary(cand, nxt):
                 pos = end
                 continue
             self._emit(cand, out)

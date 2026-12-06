@@ -1,14 +1,15 @@
 """kali_shell (in the Kali container) and host_shell (allowlisted binaries only)."""
 from __future__ import annotations
 
+import ipaddress
 import re
 import shlex
 
 from core.config import ROOT
-from core.interfaces import ToolResult
-
+from .base import (MAX_ANALYSE, BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, run_process,
+                   scan_command, schema)
+from .digest import with_digest
 from .files import check_path
-from .base import MAX_ANALYSE, BaseTool, Plan, ToolError, cap, is_destructive, is_exploit, kali_argv, scan_command, schema
 
 _CMD_SCHEMA = {"command": {"type": "string", "description": "The shell command to run."}}
 
@@ -36,7 +37,6 @@ class KaliShell(BaseTool):
 
     def _skipped(self, targets, info) -> dict:
         """target -> excluded nets that an --exclude of the same command skips (nmap/masscan)."""
-        import ipaddress
         out = {}
         for t in targets:
             specs = info.exclusions.get(t)
@@ -55,20 +55,14 @@ class KaliShell(BaseTool):
         return out
 
     def execute(self, kw, plan):
-        p = self.run_proc(plan)
+        p = run_process(plan.argv, plan.timeout)
         out = (p.stdout or p.stderr).strip()
         first = out.splitlines()[0][:150] if out else "no output"
-        from .digest import with_digest
         d, text = with_digest(str(kw.get("command", "")), p.stdout)
-        r = self.finish(p, d or f"Done. {first}", output=text)
+        r = self.finish_command(p, d or f"Done. {first}", text)
         if p.returncode and not p.timed_out and not p.aborted:
             r.summary = f"Command exited {p.returncode}. {first}"
-            r.output = cap(p.stdout + p.stderr)  # a failing shell command's output is still informative
         return r
-
-    def run_proc(self, plan):
-        from .base import run_process
-        return run_process(plan.argv, plan.timeout)
 
 
 _READERS = {"cat", "head", "tail", "wc", "file", "grep", "ls"}
@@ -201,12 +195,7 @@ class HostShell(BaseTool):
         return out
 
     def execute(self, kw, plan):
-        from .base import run_process
         p = run_process(plan.argv, plan.timeout, cwd=str(ROOT))
         out = (p.stdout or p.stderr).strip()
-        from .digest import with_digest
         d, text = with_digest(plan.command, p.stdout)
-        r = self.finish(p, d or (out.splitlines()[0][:150] if out else "Done."), output=text)
-        if p.returncode and not p.timed_out and not p.aborted:
-            r.output = cap(p.stdout + p.stderr)
-        return r
+        return self.finish_command(p, d or (out.splitlines()[0][:150] if out else "Done."), text)

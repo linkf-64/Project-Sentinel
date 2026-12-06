@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cfg as ftcfg
-from .schema import Report, _check_args, sentinel_tools, validate_example, validate_file
+from .schema import Report, _check_args, read_jsonl, sentinel_tools, validate_example, validate_file, write_jsonl
 from .secrets import scrub
 
 _FENCE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})\s*([\w+\-.#]*)")
@@ -338,21 +338,6 @@ def split_examples(examples: list[dict], val_fraction: float, seed: int, by: str
     n_val = min(len(examples) - 1, max(1, round(len(examples) * val_fraction))) if len(examples) > 1 and val_fraction else 0
     held = set(ranked[:n_val])
     return [e for i, e in enumerate(examples) if i not in held], [e for i, e in enumerate(examples) if i in held]
-
-
-def dumps(ex: dict) -> str:
-    return json.dumps(ex, ensure_ascii=False, separators=(", ", ": "))
-
-
-def write_jsonl(path: Path, examples: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        for ex in examples:
-            f.write(dumps(ex) + "\n")
-
-
-def read_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def find_inputs(root: Path, patterns: list[str]) -> list[Path]:

@@ -28,7 +28,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import cfg as ftcfg
-from .schema import Report, validate_example
+from .schema import Report, validate_example, write_jsonl
 from .secrets import find_secrets
 
 LICENSE = "Apache-2.0 (PentesterFlow/OffsecCyber)"
@@ -159,10 +159,7 @@ def run(a: argparse.Namespace) -> int:
         print("error: filtered rows fail schema validation:\n  " + "\n  ".join(rep.errors[:10]), file=sys.stderr)
         return 1
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8", newline="\n") as fh:
-        for ex in rows:
-            fh.write(json.dumps(ex, ensure_ascii=False) + "\n")
+    write_jsonl(out, rows)
 
     if a.review:
         review = Path(a.review)

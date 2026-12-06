@@ -9,12 +9,11 @@ from typing import Any
 
 import numpy as np
 
-from .audio_in import AudioSource, MicStream, RingBuffer
+from .audio_in import SR, AudioSource, MicStream, RingBuffer
 from .ptt import PTTServer
 from .vad import Endpointer
 
 log = logging.getLogger(__name__)
-SR = 16000
 
 
 def _norm(t: str) -> str:

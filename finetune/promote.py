@@ -26,7 +26,8 @@ import sys
 from pathlib import Path
 
 from finetune import cfg as ftcfg
-from finetune.eval import evaluate, make_client, read_jsonl, render_report
+from finetune.eval import evaluate, make_client, render_report
+from finetune.schema import read_jsonl
 
 F1_TOLERANCE = 0.02
 STATE_FILE = "promote_state.json"

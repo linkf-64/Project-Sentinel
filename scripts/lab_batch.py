@@ -24,7 +24,7 @@ from tools.registry import build_tools
 
 
 class AlwaysNo:
-    def confirm(self, prompt: str) -> bool:  # noqa: D401
+    def confirm(self, prompt: str) -> bool:
         print(f"    confirmer: declined ({prompt[:80]})")
         return False
 

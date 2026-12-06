@@ -16,6 +16,13 @@ from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
 _MAX_H = 16777215  # Qt's QWIDGETSIZE_MAX
 
 
+def mix_color(a: QColor | str, b: QColor | str, t: float) -> QColor:
+    """Linear blend from `a` (t = 0) to `b` (t = 1)."""
+    ca, cb = QColor(a), QColor(b)
+    return QColor(int(ca.red() + (cb.red() - ca.red()) * t), int(ca.green() + (cb.green() - ca.green()) * t),
+                  int(ca.blue() + (cb.blue() - ca.blue()) * t))
+
+
 def _keep(target, anim) -> None:
     """Hold a reference to `anim` on `target` until it finishes, then drop it."""
     store = getattr(target, "_anims", None)
@@ -24,13 +31,12 @@ def _keep(target, anim) -> None:
         target._anims = store
     store.append(anim)
 
-    def _drop(_state=None, *, a=anim, t=target) -> None:
+    def _drop() -> None:
         try:
-            t._anims.remove(a)
+            target._anims.remove(anim)
         except (ValueError, AttributeError):
             pass
 
-    # QAbstractAnimation has finished(); also fires on stop at end.
     anim.finished.connect(_drop)
 
 
@@ -143,7 +149,7 @@ def flash_item(listw, item, color: str = "#ffffff", dur: int = 900) -> None:
 class Pulse:
     """A looping opacity pulse on a widget. start()/stop() are idempotent.
 
-    Used for the live state dot and the mic button so an active state visibly breathes.
+    Used on the mic button so an active state visibly breathes.
     """
 
     def __init__(self, widget: QWidget, lo: float = 0.3, hi: float = 1.0, dur: int = 850) -> None:
@@ -177,11 +183,10 @@ class HoverLift(QObject):
     the glow (a coloured drop shadow) eases in on enter and out on leave.
     """
 
-    def __init__(self, widget: QWidget, color: str = "#ffffff", blur: int = 22,
-                 strength: int = 140, dur: int = 160) -> None:
+    def __init__(self, widget: QWidget, blur: int = 22, strength: int = 140, dur: int = 160) -> None:
         super().__init__(widget)
         self.widget = widget
-        self.base = QColor(color)
+        self.base = QColor("#ffffff")
         self.blur = blur
         self.strength = strength
         self.dur = dur

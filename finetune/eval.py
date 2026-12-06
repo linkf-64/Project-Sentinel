@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cfg as ftcfg
-from .convert import read_jsonl
+from .schema import read_jsonl
 
 
 # ------------------------------------------------------------------ metrics

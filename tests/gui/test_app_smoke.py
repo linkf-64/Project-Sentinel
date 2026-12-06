@@ -193,7 +193,7 @@ def test_models_status_and_new_session(app, win):
 
 
 def test_mode_selector_switches_mode(app, win, monkeypatch):
-    import gui.app as gapp
+    from gui.style import MODE_LABELS
     monkeypatch.setattr(win.engine, "ensure_kali", lambda status, done: done(True, "fake"))  # no real docker
     sid = win.engine.session_id
     target = "kali" if win.engine.mode == "regular" else "regular"
@@ -201,7 +201,7 @@ def test_mode_selector_switches_mode(app, win, monkeypatch):
     win.mode_box.activated.emit(win.mode_box.currentIndex())
     assert win.engine.mode == target
     assert win.engine.session_id == sid
-    assert gapp.MODE_LABELS[target] in win.lbl_model.text()
+    assert MODE_LABELS[target] in win.lbl_model.text()
 
 
 def test_dialogs_open(app, win, tmp_path):
@@ -308,11 +308,11 @@ def test_starts_on_welcome_page_then_chat(app, win):
 
 
 def test_sidebar_shows_on_left_edge_and_hides(app, win, monkeypatch):
-    import gui.app as gapp
     from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor
     monkeypatch.setattr(win, "isActiveWindow", lambda: True)
     pos = {"p": QPoint(300, 200)}
-    monkeypatch.setattr(gapp.QCursor, "pos", staticmethod(lambda: win.shell.mapToGlobal(pos["p"])))
+    monkeypatch.setattr(QCursor, "pos", staticmethod(lambda: win.shell.mapToGlobal(pos["p"])))
     win._check_sidebar()
     assert not win.side.isVisible()
     pos["p"] = QPoint(2, 200)                      # mouse at the left edge
@@ -435,11 +435,11 @@ def test_ctrl_click_selects_without_opening(app, win, monkeypatch):
     h.append(s, {"role": "user", "content": "other chat"})
     win.refresh_sessions()
     cur = win.engine.session_id
-    import gui.app as gapp
-    monkeypatch.setattr(gapp.QApplication, "keyboardModifiers", staticmethod(lambda: Qt.ControlModifier))
+    from PySide6.QtWidgets import QApplication
+    monkeypatch.setattr(QApplication, "keyboardModifiers", staticmethod(lambda: Qt.ControlModifier))
     win.open_item(_item(win, s))
     assert win.engine.session_id == cur
-    monkeypatch.setattr(gapp.QApplication, "keyboardModifiers", staticmethod(lambda: Qt.NoModifier))
+    monkeypatch.setattr(QApplication, "keyboardModifiers", staticmethod(lambda: Qt.NoModifier))
     win.open_item(_item(win, s))
     assert win.engine.session_id == s
 
@@ -490,12 +490,12 @@ def test_warm_status_label(app, win):
 
 
 def test_leaving_kali_offers_vm_shutdown(app, win, monkeypatch):
-    import gui.app as gapp
+    from PySide6.QtWidgets import QMessageBox
     monkeypatch.setattr(win.engine, "ensure_kali", lambda status, done: done(True, "fake"))
     asked, shut = [], []
     monkeypatch.setattr(win.engine, "vm_started_by_app", lambda: True)
     monkeypatch.setattr(win.engine, "shutdown_vm", lambda done: shut.append(1) or done(True, "VM is shutting down."))
-    monkeypatch.setattr(gapp.QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(1) or gapp.QMessageBox.Yes))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(1) or QMessageBox.Yes))
     for mode in ("kali", "regular"):
         win.mode_box.setCurrentIndex(win.mode_box.findData(mode))
         win.mode_box.activated.emit(win.mode_box.currentIndex())

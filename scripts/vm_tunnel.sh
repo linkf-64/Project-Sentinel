@@ -6,13 +6,8 @@ set -euo pipefail
 # VM name, user and SSH key come from tools.kali.vm (config.yaml + your config.local.yaml)
 . "$(dirname "$0")/vm_settings.sh"
 
-# the VM's NAT address (not the lab address 172.30.0.6)
-ip=$(virsh -c "$URI" domifaddr "$VM" --source lease 2>/dev/null \
-     | awk '/ipv4/ {split($4, a, "/"); print a[1]}' | grep -v '^172\.30\.' | head -1 || true)
-if [ -z "${ip:-}" ]; then
-    echo "VM $VM has no NAT address (is it running?)" >&2
-    exit 1
-fi
+ip="$(vm_nat_ip)"
+[ -n "$ip" ] || { echo "VM $VM has no NAT address (is it running?)" >&2; exit 1; }
 
 exec ssh -N -T -i "$KEY" -o UserKnownHostsFile="$KNOWN" -o BatchMode=yes -o IdentitiesOnly=yes \
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \

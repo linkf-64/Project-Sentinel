@@ -19,7 +19,8 @@ from collections.abc import Callable, Iterator
 from rich.console import Console
 from rich.panel import Panel
 
-from agent.loop import Agent
+from agent.effort import apply_effort, classify, turn_profile
+from agent.loop import Agent, is_context_overflow
 from agent.prompts import MODES, select_tools
 from core.config import load_config
 from llm.client import OpenAICompatLLM
@@ -93,13 +94,11 @@ class Session:
         start = len(self.agent.messages)
         auto = self.cfg["agent"].get("effort_level") == "auto"
         if auto:
-            from agent.effort import classify, turn_profile
             self.last_level = classify(text)
             self.agent.set_turn(turn_profile(self.cfg, self.last_level))
         try:
             return self.agent.run(text, on_text, self.cancel)
         except Exception as e:  # LLM server down, timeout, bad response: report, keep the session alive
-            from agent.loop import is_context_overflow
             if is_context_overflow(e):
                 if getattr(self.agent, "cut_current", False):
                     n = (self.cfg.get("llm") or {}).get("num_ctx") or 8192
@@ -218,7 +217,6 @@ def main(argv: list[str] | None = None) -> None:
         cfg["llm"]["model"] = a.model
     if a.mode:
         cfg["agent"]["mode"] = a.mode
-    from agent.effort import apply_effort
     cfg = apply_effort(cfg, a.effort)
     if a.list_tools:
         list_tools(cfg)

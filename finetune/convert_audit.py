@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from . import cfg as ftcfg
-from .schema import Report, sentinel_tools, validate_example
+from .schema import Report, sentinel_tools, validate_example, write_jsonl
 
 NET_TOOLS = {"nmap_scan", "whatweb", "ffuf", "nikto", "searchsploit"}
 WEB_PORTS = {80, 443, 3000, 8000, 8080, 8180, 8443, 8888}
@@ -332,10 +332,7 @@ def run(a: argparse.Namespace) -> int:
         return 1
 
     out = Path(a.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8", newline="\n") as fh:
-        for ex in rows:
-            fh.write(json.dumps(ex, ensure_ascii=False) + "\n")
+    write_jsonl(out, rows)
     if a.review:
         parts = [f"# Review: {out.name}", "",
                  f"{len(rows)} examples from your real tool runs. The facts come from the recorded output.",

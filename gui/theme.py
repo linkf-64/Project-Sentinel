@@ -14,6 +14,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
+from gui.anim import mix_color
 from gui.logo import logo_svg
 
 THEMES = {
@@ -65,12 +66,6 @@ def _out(t: float) -> float:  # ease-out cubic
 def _back(t: float, s: float = 1.70158) -> float:  # ease-out with a small overshoot
     t -= 1
     return t * t * ((s + 1) * t + s) + 1
-
-
-def _mix(a: str, b: str, t: float) -> QColor:
-    ca, cb = QColor(a), QColor(b)
-    return QColor(int(ca.red() + (cb.red() - ca.red()) * t), int(ca.green() + (cb.green() - ca.green()) * t),
-                  int(ca.blue() + (cb.blue() - ca.blue()) * t))
 
 
 class ModelSwitchOverlay(QWidget):
@@ -179,7 +174,7 @@ class ModelSwitchOverlay(QWidget):
         alpha = _out(_seg(p, 0.0, 0.06)) * (1 - _out(_seg(p, 0.90, 1.0)))
         qp.setOpacity(alpha)
         swap = _out(_seg(p, 0.32, 0.58))
-        accent = _mix(self.old["accent"], self.new["accent"], swap)
+        accent = mix_color(self.old["accent"], self.new["accent"], swap)
 
         # background: old colour, then the new colour sweeps out from the centre
         qp.fillRect(self.rect(), QColor(self.old["bg"]))

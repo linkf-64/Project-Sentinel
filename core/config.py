@@ -31,12 +31,6 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
     return cfg
 
 
-def load_scope(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    cfg = cfg or load_config()
-    with (ROOT / cfg["tools"]["scope_file"]).open() as f:
-        return yaml.safe_load(f)
-
-
 def resolve(path: str | Path) -> Path:
     """Resolve a config path relative to the project root."""
     p = Path(path)

@@ -21,8 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cfg as ftcfg
-from .convert import read_jsonl
-from .schema import Report, validate_example
+from .schema import Report, read_jsonl, validate_example
 
 
 # ------------------------------------------------------------------ data -> token samples (torch-free)

@@ -25,8 +25,6 @@ NET_PROGS = {
     "rsync", "sshfs", "vncviewer", "ettercap", "remmina", "rdesktop", "mysql", "mariadb", "psql", "redis-cli",
     "mongosh", "mongo", "smbget", "ldapdomaindump", "kerbrute", "bloodhound-python", "responder", "showmount",
 }
-# programs that are network programs only for some arguments (see is_net_call)
-CONDITIONAL_NET = {"mount", "git"}
 _GIT_NET = {"clone", "fetch", "pull", "push", "ls-remote"}
 _NET_FSTYPES = {"cifs", "smbfs", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs", "davfs", "ceph", "glusterfs"}
 IMPACKET = {n.lower() for n in (

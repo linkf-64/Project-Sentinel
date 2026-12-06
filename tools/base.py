@@ -194,12 +194,7 @@ def _extract_plain(cmd: str, hosts: bool = False) -> list[str]:
                 found.append(part)
             elif hosts and is_hostname(part) and part.rsplit(".", 1)[1].lower() not in _FILE_EXT:
                 found.append(part)
-    seen, out = set(), []
-    for f in found:
-        if f not in seen:
-            seen.add(f)
-            out.append(f)
-    return out
+    return list(dict.fromkeys(found))
 
 
 def _v6(part: str) -> str:
@@ -325,6 +320,13 @@ class BaseTool:
             return ToolResult(False, tail, f"{self.name} failed with exit code {p.returncode}: {last}", data)
         return ToolResult(True, cap(p.stdout if output is None else output), summary or "Done.", data)
 
+    def finish_command(self, p: ProcResult, summary: str, output: str) -> ToolResult:
+        """finish() for a free-form command: a failing command keeps its full stdout and stderr as output."""
+        r = self.finish(p, summary, output=output)
+        if p.returncode and not p.timed_out and not p.aborted:
+            r.output = cap(p.stdout + p.stderr)
+        return r
+
     def parse_failed(self, p: ProcResult, what: str) -> ToolResult:
         """Process exited 0 but its output could not be parsed: never report this as 'no results'."""
         return self.finish(ProcResult(1, p.stdout, p.stderr or f"could not parse {what} output"),
@@ -343,7 +345,7 @@ class BaseTool:
         t0 = time.monotonic()
         state = {"scope": "n/a", "confirmed": None, "command": None, "exit": None}
 
-        def done(res: ToolResult, plan: Plan | None = None) -> ToolResult:
+        def done(res: ToolResult) -> ToolResult:
             self.audit.log(tool=self.name, args=kw, risk=self.risk, scope=state["scope"],
                            confirmed=state["confirmed"], command=state["command"], exit_code=state["exit"],
                            duration_s=time.monotonic() - t0,
@@ -362,8 +364,7 @@ class BaseTool:
                                    blocked=True))
         state["command"] = plan.command or None
 
-        needs_net = self.risk == "network_active" or bool(plan.targets)
-        if needs_net and self.risk == "network_active" and not self.scope.active_scanning:
+        if self.risk == "network_active" and not self.scope.active_scanning:
             state["scope"] = "blocked:active_scanning_disabled"
             return done(ToolResult(False, "Active scanning is disabled in scope.yaml.",
                                    "Blocked: active scanning is disabled.", blocked=True))
@@ -444,7 +445,7 @@ class BaseTool:
         except Exception as e:  # never crash the agent loop
             res = ToolResult(False, repr(e), f"Tool error: {e}")
         state["exit"] = res.data.get("exit_code") if isinstance(res.data, dict) else None
-        return done(res, plan)
+        return done(res)
 
 
 def schema(name: str, desc: str, props: dict, required: list[str]) -> dict:

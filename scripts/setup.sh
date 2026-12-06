@@ -131,14 +131,14 @@ case $DISTRO in
     ;;
 esac
 
+cand() { apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ && $2 != "(none)" {print $2}'; }  # empty if apt cannot install it
+
 pkg_pick() {  # pkg_pick "a|b" -> the installed name, else the first name the package manager knows
   local alt
   IFS='|' read -ra ALTS <<< "$1"
   for alt in "${ALTS[@]}"; do pkg_has "$alt" && { echo "$alt"; return; }; done
   if [[ $DISTRO == ubuntu || $DISTRO == debian ]]; then
-    for alt in "${ALTS[@]}"; do
-      [[ -n $(apt-cache policy "$alt" 2>/dev/null | awk '/Candidate:/ && $2 != "(none)" {print $2}') ]] && { echo "$alt"; return; }
-    done
+    for alt in "${ALTS[@]}"; do [[ -n $(cand "$alt") ]] && { echo "$alt"; return; }; done
   fi
   echo "${ALTS[0]}"
 }
@@ -176,11 +176,10 @@ if [[ $DISTRO != arch ]]; then
       case $DISTRO in
         ubuntu|debian)
           "${SUDO[@]}" apt-get update -qq || true
-          cand() { apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2}'; }
-          if [[ $(cand docker-compose-v2) != "" && $(cand docker-compose-v2) != "(none)" ]]; then DPKGS=(docker.io docker-compose-v2)
+          if [[ -n $(cand docker-compose-v2) ]]; then DPKGS=(docker.io docker-compose-v2)
           elif [[ $(cand docker-compose) =~ ^2 ]]; then DPKGS=(docker.io docker-compose)
           fi
-          [[ ${#DPKGS[@]} -gt 0 && $(cand docker-buildx) != "" && $(cand docker-buildx) != "(none)" ]] && DPKGS+=(docker-buildx)
+          [[ ${#DPKGS[@]} -gt 0 && -n $(cand docker-buildx) ]] && DPKGS+=(docker-buildx)
           ;;
         fedora) DPKGS=(moby-engine docker-compose docker-buildx) ;;
       esac
@@ -405,7 +404,7 @@ if docker_cmd ps --format '{{.Names}}' 2>/dev/null | grep -qx sentinel-searxng; 
 else
   todo "sentinel-searxng container (image about 200 MB)"
   if [[ $CHECK == 0 ]] && ask "Start the local SearXNG search server now?"; then
-    docker_cmd compose -f $SX/docker-compose.yml up -d && ok "started sentinel-searxng" \
+    docker_cmd compose -f "$SX/docker-compose.yml" up -d && ok "started sentinel-searxng" \
       || warn "SearXNG start failed; continuing"
   fi
 fi
