@@ -17,9 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config, resolve
+from gui.voice_mode import VoiceMixin
+from llm import ollama
 
 CONFIRM_TIMEOUT_S = 120.0
-_MODES = ["regular", "kali"]  # a model choice without "modes" works in every mode
 
 
 class EngineBusy(RuntimeError):
@@ -41,7 +42,8 @@ class GuiConfirmer:
         self._handler: Callable[[str, Callable[[str | None], None]], None] | None = None
         self._pending: list[tuple[threading.Event, list, Callable]] = []
         self._lock = threading.Lock()
-        # on_abort(reply, reason): the request ended without an answer ("timeout" | "cancelled"); the UI closes its dialog.
+        # on_abort(reply, reason): the request ended without an answer ("timeout" | "cancelled");
+        # the UI closes its dialog.
         self.on_abort: Callable[[Callable[[str | None], None], str], None] | None = None
 
     def set_handler(self, handler: Callable[[str, Callable[[str | None], None]], None] | None) -> None:
@@ -94,27 +96,9 @@ class GuiConfirmer:
                 pass
 
 
-class _ObservedTool:
-    """Pass-through wrapper that reports tool start/end to the UI. Changes no behaviour."""
-
-    def __init__(self, inner: Any, on_event: Callable[[str, str, dict], None]) -> None:
-        self._inner = inner
-        self._on_event = on_event
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-    def run(self, **kwargs: Any):
-        self._on_event("start", self._inner.name, kwargs)
-        try:
-            return self._inner.run(**kwargs)
-        finally:
-            self._on_event("end", self._inner.name, kwargs)
-
-
 # ------------------------------------------------------------------ helpers
 def _default_session_factory(cfg, confirmer, history, sid):
-    from main import Session
+    from agent.session import Session
     return Session(cfg, confirmer, history, sid)
 
 
@@ -122,24 +106,6 @@ def format_ts(ts: float | None) -> str:
     if not ts:
         return ""
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-
-
-def _norm_model(name: str) -> str:
-    """Ollama lists "sentinel-ft:latest"; config and users write "sentinel-ft". Same model."""
-    return name[: -len(":latest")] if name.endswith(":latest") else name
-
-
-def ollama_root(cfg: dict) -> str:
-    base = str(cfg["llm"]["base_url"]).rstrip("/")
-    return base[:-3] if base.endswith("/v1") else base
-
-
-def _allowed_models(cfg: dict, mode: str) -> list[str] | None:
-    """Model names from llm.choices that work in `mode`, or None when the config has no choices (all allowed)."""
-    choices = cfg["llm"].get("choices") or []
-    if not choices:
-        return None
-    return [c["name"] for c in choices if mode in (c.get("modes") or _MODES)]
 
 
 def compact_args(raw: Any, limit: int = 160) -> str:
@@ -155,7 +121,7 @@ def compact_args(raw: Any, limit: int = 160) -> str:
 
 
 # ------------------------------------------------------------------ engine
-class Engine:
+class Engine(VoiceMixin):
     def __init__(self, cfg: dict, history=None, session_factory=None, confirmer: GuiConfirmer | None = None,
                  session_id: str | None = None, http_get: Callable[..., Any] | None = None,
                  http_post: Callable[..., Any] | None = None) -> None:
@@ -210,41 +176,21 @@ class Engine:
                     self.history.delete_session(prev)
             except Exception:  # noqa: BLE001
                 pass
-        agent = getattr(sess, "agent", None)
-        tools = getattr(agent, "tools", None)
-        if isinstance(tools, dict):
-            agent.tools = {n: _ObservedTool(t, self._tool_event) for n, t in tools.items()}
-            orig_set_tools = getattr(agent, "set_tools", None)
-            if callable(orig_set_tools):
-                def set_tools(new_tools, _orig=orig_set_tools, _agent=agent):
-                    _orig(new_tools)  # reload_tools: the agent rebuilds its tools ...
-                    self._reapply_tools(_agent)  # ... so observe them again and re-apply the GUI switches
-
-                try:
-                    agent.set_tools = set_tools
-                except Exception:  # noqa: BLE001
-                    pass
         self.session = sess
+        self._apply_tools_off()
+        agent = getattr(sess, "agent", None)
+        if agent is not None and hasattr(agent, "on_tool"):
+            agent.on_tool = self._tool_event
 
     def set_tools_off(self, names) -> None:
-        """Tools the user switched off in the GUI; kept applied when the agent rebuilds its tools."""
+        """Tools the user switched off in the GUI. The agent keeps them off when it reloads its tools."""
         self.tools_off = set(names)
+        self._apply_tools_off()
 
-    def _reapply_tools(self, agent) -> None:
-        def wrap(d):
-            return {n: (t if isinstance(t, _ObservedTool) else _ObservedTool(t, self._tool_event))
-                    for n, t in d.items()}
-
-        off = self.tools_off
-        try:
-            full = getattr(agent, "_gui_all_tools", None)
-            if full is not None:
-                agent._gui_all_tools = (wrap(full[0]), full[1])
-            agent.tools = {n: t for n, t in wrap(agent.tools).items() if n not in off}
-            if hasattr(agent, "schemas"):
-                agent.schemas = [sc for sc in agent.schemas if (sc.get("function") or sc).get("name") not in off]
-        except Exception:  # noqa: BLE001
-            pass
+    def _apply_tools_off(self) -> None:
+        set_disabled = getattr(getattr(self.session, "agent", None), "set_disabled", None)
+        if callable(set_disabled):
+            set_disabled(self.tools_off)
 
     def _tool_event(self, phase: str, name: str, args: dict) -> None:
         self._set_state("tool" if phase == "start" else "thinking")
@@ -264,7 +210,7 @@ class Engine:
     @property
     def effort(self) -> str:
         from agent.effort import default_effort
-        return self._efforts.get(_norm_model(self.model)) or default_effort(self.cfg)
+        return self._efforts.get(ollama.norm_model(self.model)) or default_effort(self.cfg)
 
     def set_effort(self, level: str) -> str:
         """Change the effort level of the current model; the session id and history stay."""
@@ -273,7 +219,7 @@ class Engine:
             raise ValueError(f"unknown effort level {level!r}; use one of {', '.join(LEVELS)}")
         self._require_idle()
         if level != self.effort:
-            self._efforts[_norm_model(self.model)] = level
+            self._efforts[ollama.norm_model(self.model)] = level
             self._build_session(self.session_id)
             if self._keep_warm:
                 self.warm_llm()  # new skill text: process the new prompt now
@@ -359,31 +305,15 @@ class Engine:
 
     # ---- model choices (llm.choices in config.yaml)
     def model_choices(self, installed: list[str] | None = None) -> list[dict]:
-        """The app's model list: [{label, name, allowed (in the current mode), installed}].
-
-        Without llm.choices in the config, every installed Ollama model is a choice (old behaviour)."""
-        ch = self.cfg["llm"].get("choices") or []
-        if not ch:
-            names = installed if installed is not None else [self.model]
-            return [{"label": n, "name": n, "allowed": True, "installed": True} for n in names]
-        out = []
-        for c in ch:
-            out.append({"label": c.get("label") or c["name"], "name": c["name"],
-                        "allowed": self.mode in (c.get("modes") or _MODES),
-                        "installed": installed is None
-                        or _norm_model(c["name"]) in {_norm_model(n) for n in installed}})
-        return out
+        """The app's model list: [{label, name, allowed (in the current mode), installed}]."""
+        return ollama.model_choices(self.cfg, self.mode, installed)
 
     def allowed_models(self, mode: str | None = None) -> list[str] | None:
         """Model names allowed in `mode`, or None when there is no llm.choices list (all allowed)."""
-        return _allowed_models(self.cfg, mode or self.mode)
+        return ollama.allowed_models(self.cfg, mode or self.mode)
 
     def model_label(self, name: str | None = None) -> str:
-        name = name or self.model
-        for c in self.cfg["llm"].get("choices") or []:
-            if c["name"] == name:
-                return c.get("label") or name
-        return name
+        return ollama.model_label(self.cfg, name or self.model)
 
     def set_model(self, name: str) -> str:
         """Rebuild the Session/LLM for `name`; the session id and its history stay."""
@@ -398,7 +328,7 @@ class Engine:
         sid = self.session_id
         self.cfg = cfg
         self._build_session(sid)
-        if self._keep_warm and _norm_model(old) != _norm_model(name):
+        if self._keep_warm and ollama.norm_model(old) != ollama.norm_model(name):
             self.warm_llm(unload=old)  # free the old model's memory, load the new one now
         return name
 
@@ -429,7 +359,7 @@ class Engine:
         self.cfg = cfg
         self._build_session(sid)
         if self._keep_warm:  # new system prompt and tools (and maybe a new model): process them now
-            self.warm_llm(unload=old if _norm_model(old) != _norm_model(self.model) else None)
+            self.warm_llm(unload=old if ollama.norm_model(old) != ollama.norm_model(self.model) else None)
         return name
 
     def _require_idle(self) -> None:
@@ -521,24 +451,9 @@ class Engine:
             if tts is None:
                 reply = sess.turn(text, on_text, keep_cancel=True)
             else:
-                from main import text_bridge
-                put, close, chunks = text_bridge()
-                box: list[str] = []
-
-                def worker() -> None:
-                    try:
-                        box.append(sess.turn(text, lambda c: (on_text(c), put(c)), keep_cancel=True))
-                    finally:
-                        close()
-
-                t = threading.Thread(target=worker, daemon=True)
-                t.start()
-                self._set_state("speaking")
-                try:
-                    tts.speak_stream(chunks, ack=ack)
-                finally:
-                    t.join()
-                reply = box[0] if box else None
+                from voice.turns import speak_turn
+                reply = speak_turn(tts, lambda say: sess.turn(text, lambda c: (on_text(c), say(c)), keep_cancel=True),
+                                   ack=ack, on_start=lambda: self._set_state("speaking"))
         except Exception as e:  # noqa: BLE001 - never crash the UI
             reply = None
             try:
@@ -613,15 +528,11 @@ class Engine:
 
     # ---- audit / scope
     def audit_path(self) -> Path:
-        try:
-            return resolve(self.cfg["tools"]["audit_log"])
-        except KeyError:
-            from scripts.audit_view import default_log_path
-            return default_log_path()
+        return resolve((self.cfg.get("tools") or {}).get("audit_log") or "logs/audit.jsonl")
 
     def audit_entries(self) -> list[dict]:
         """Rows for a table, newest last. Keys: n, time, tool, target, status, risk, scope, raw."""
-        from scripts import audit_view as av
+        from tools import audit as av
         entries, _bad = av.load_entries(self.audit_path())
         rows = []
         for e in entries:
@@ -646,7 +557,7 @@ class Engine:
         """A 1-token request with the session's real system prompt and tool schemas. Ollama keeps the
         processed prompt in its cache, so the first real reply skips ~1,700 prompt tokens (~10 s on the iGPU)."""
         agent = getattr(self.session, "agent", None)
-        payload = getattr(agent, "_payload", None)
+        payload = getattr(agent, "request_messages", None)
         if agent is None or payload is None:
             return None
         c = getattr(agent, "cfg", None) or self.cfg
@@ -654,11 +565,7 @@ class Engine:
         # and 1024 tokens back). The placeholder message must be long enough that one of them lands
         # before it; else the next real message (which differs there) cannot reuse the cache. Measured
         # on qwen3.5:9b: "hi" -> 1,028 tokens again (12.3 s); ~1,000 filler words -> 29 tokens (4.4 s).
-        n = c["llm"].get("prefill_filler_words", 1000)
-        for ch in c["llm"].get("choices") or []:  # per-model value wins (llm.choices[].prefill_filler_words)
-            if _norm_model(ch.get("name", "")) == _norm_model(c["llm"]["model"]) and "prefill_filler_words" in ch:
-                n = ch["prefill_filler_words"]
-        n = int(n or 0)
+        n = ollama.prefill_filler_words(c)
         filler = ("ok " * n).strip() or "hi"
         body = {"model": c["llm"]["model"], "messages": [*payload(), {"role": "user", "content": filler}],
                 "max_tokens": 1, "stream": False, "temperature": c["llm"].get("temperature", 0.4)}
@@ -674,22 +581,15 @@ class Engine:
         Errors are ignored."""
         import httpx
         post = self._http_post or httpx.post
-        root = ollama_root(self.cfg)
-        keep = str(self.cfg["llm"].get("keep_alive") or "60m")
-        model = self.model
-        prefill = self._prefill_body() if prefill and self.cfg["llm"].get("prefill", True) else None
-        base = str(self.cfg["llm"]["base_url"]).rstrip("/")
+        cfg = self.cfg  # this model, even if the user switches model before the thread runs
+        prefill = self._prefill_body() if prefill and cfg["llm"].get("prefill", True) else None
 
         def work() -> None:
             report = bool(prefill or unload)  # the 15-min refresh does not flash the status
             if report:
                 self._warm_event("warming")
             try:
-                if unload:
-                    post(root + "/api/generate", json={"model": unload, "keep_alive": 0}, timeout=30.0)
-                post(root + "/api/generate", json={"model": model, "keep_alive": keep}, timeout=300.0)
-                if prefill:
-                    post(base + "/chat/completions", json=prefill, timeout=300.0)
+                ollama.warm(post, cfg, unload=unload, prefill=prefill)
             except Exception:  # noqa: BLE001  (Ollama down or not Ollama: the first reply just loads it)
                 if report:
                     self._warm_event("failed")
@@ -730,134 +630,7 @@ class Engine:
     def list_models(self) -> tuple[list[str], bool]:
         """(model names, ollama reachable). Falls back to [current model] when Ollama is down."""
         import httpx
-        get = self._http_get or httpx.get
-        try:
-            r = get(ollama_root(self.cfg) + "/api/tags", timeout=3.0)
-            r.raise_for_status()
-            names = sorted({m["name"] for m in r.json().get("models", []) if m.get("name")})
-        except Exception:  # noqa: BLE001
-            return [self.model], False
-        if _norm_model(self.model) not in {_norm_model(n) for n in names}:
-            names.insert(0, self.model)
-        return names, True
-
-    # ---- voice (optional, lazy)
-    def set_speak(self, on: bool) -> None:
-        """Enable spoken replies. Loads Piper/Kokoro lazily; raises if TTS cannot start."""
-        if on and self._tts is None:
-            from voice.tts import make_tts
-            tts = make_tts(self.cfg)
-            tts.warmup()
-            self._tts = tts
-        self.speak_replies = bool(on)
-
-    def ptt_supported(self) -> bool:
-        return self.cfg["voice"].get("activation", "push_to_talk") in ("push_to_talk", "both", "wakeword")
-
-    @property
-    def voice_active(self) -> bool:
-        return self._voice_on
-
-    @property
-    def voice_ready(self) -> bool:
-        """True when the mic listener runs (speech models loaded)."""
-        return self._voice_on and self._listener is not None
-
-    def start_voice(self, on_user_text: Callable[[str], None], on_error: Callable[[str], None] | None = None) -> None:
-        """Start hands-free voice mode in background threads.
-
-        on_user_text(text) is called (from a worker thread) when an utterance was transcribed
-        and the engine is idle. The UI should display it and call send().
-        """
-        if self._voice_on:
-            return
-        self._voice_on = True
-        q: queue.Queue[str | None] = queue.Queue()
-        self._voice_q = q  # each start gets its own queue, so an old thread cannot end a new one
-        threading.Thread(target=self._voice_main, args=(on_error, q), daemon=True, name="sentinel-voice").start()
-        threading.Thread(target=self._voice_dispatch, args=(on_user_text, q), daemon=True,
-                         name="sentinel-voice-dispatch").start()
-
-    def _voice_main(self, on_error, q: queue.Queue) -> None:
-        listener_ref: list = [None]
-        try:
-            self._set_state("loading")
-            from voice.listener import Listener
-            from voice.stt import WhisperSTT
-            if self._stt is None:
-                self._stt = WhisperSTT(self.cfg)
-                self._stt.load()
-            self.set_speak(True)
-            barge_in = self.cfg["voice"].get("tts", {}).get("barge_in", True)
-
-            def on_kill() -> None:
-                self.stop()
-
-            def on_speech_start() -> None:
-                if self._confirming or not barge_in:
-                    return
-                if self._tts is not None and self._tts.is_speaking:
-                    self._tts.stop()
-                    if self.session is not None:
-                        self.session.cancel.set()
-
-            if q is not self._voice_q or not self._voice_on:  # switched off while models loaded
-                return
-            listener = Listener(self.cfg, stt=self._stt, on_kill=on_kill, on_speech_start=on_speech_start,
-                                enable_ptt_socket=False)
-            listener_ref[0] = listener
-            self._listener = listener
-            self._set_state("listening")
-            for _ in listener.utterances():
-                txt = (listener.last_text or "").strip()
-                if txt and not self._confirming:
-                    q.put(txt)
-        except Exception as e:  # noqa: BLE001
-            self._voice_on = False
-            self._set_state("idle")
-            if on_error:
-                on_error(f"Voice mode failed: {type(e).__name__}: {e}")
-        finally:
-            if self._listener is listener_ref[0]:
-                self._listener = None
-            q.put(None)
-
-    def _voice_dispatch(self, on_user_text, q: queue.Queue) -> None:
-        while True:
-            txt = q.get()
-            if txt is None:
-                return
-            if not self._idle.wait(30):
-                continue
-            if self._voice_on and q is self._voice_q:
-                self._ack_next = True   # the next spoken reply starts with a short pre-made phrase
-                on_user_text(txt)
-
-    def stop_voice(self) -> None:
-        self._voice_on = False
-        lst = self._listener
-        if lst is not None:
-            lst.close()
-        self._voice_q.put(None)
-        self._stop_tts()
-        if not self._busy.is_set():
-            self._set_state("idle")
-
-    def set_confirming(self, on: bool) -> None:
-        """UI tells the engine that a confirmation dialog is open (voice input is ignored meanwhile)."""
-        self._confirming = on
-
-    def ptt_press(self) -> bool:
-        lst = self._listener
-        if lst is None or not lst.use_ptt:
-            return False
-        lst.ptt_start()
-        return True
-
-    def ptt_release(self) -> None:
-        lst = self._listener
-        if lst is not None and lst.use_ptt:
-            lst.ptt_stop()
+        return ollama.list_models(self._http_get or httpx.get, self.cfg)
 
 
 def _snippet(text: str, query: str, width: int = 110) -> str:
@@ -881,7 +654,7 @@ def create_engine(config_path: str | None = None, model: str | None = None, sess
     if cfg["agent"].get("lock_mode"):  # e.g. the Kali VM: always Kali mode
         cfg["agent"]["mode"] = cfg["agent"]["lock_mode"]
     m = cfg["agent"].get("mode") or "kali"
-    allowed = _allowed_models(cfg, m)
+    allowed = ollama.allowed_models(cfg, m)
     if allowed and cfg["llm"]["model"] not in allowed:  # e.g. --mode kali: only Sentinel Heretic
         cfg["llm"]["model"] = allowed[0]
     e = Engine(cfg, session_id=session_id)

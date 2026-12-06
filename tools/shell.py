@@ -6,8 +6,19 @@ import re
 import shlex
 
 from core.config import ROOT
-from .base import (MAX_ANALYSE, BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, run_process,
-                   scan_command, schema)
+
+from .base import (
+    MAX_ANALYSE,
+    BaseTool,
+    Plan,
+    ToolError,
+    is_destructive,
+    is_exploit,
+    kali_argv,
+    run_process,
+    scan_command,
+    schema,
+)
 from .digest import with_digest
 from .files import check_path
 
@@ -98,7 +109,7 @@ class HostShell(BaseTool):
         try:
             argv = shlex.split(cmd)
         except ValueError as e:
-            raise ToolError(f"cannot parse command: {e}")
+            raise ToolError(f"cannot parse command: {e}") from e
         if not argv:
             raise ToolError("empty command")
         allow = self.cfg["tools"]["shell"].get("host_allowlist", [])
@@ -114,8 +125,12 @@ class HostShell(BaseTool):
             raise ToolError("paths starting with ~ are not allowed (no shell expansion here); use the full path")
         if prog == "ip":
             # ip abbreviates subcommands, so also refuse prefixes of exec / -batch
-            if any(x in ("e", "ex", "exe", "exec") or ("-batch".startswith(x.split("=")[0]) and len(x.split("=")[0]) >= 2)
-                   or x.startswith("--batch") for x in args):
+            if any(
+                x in ("e", "ex", "exe", "exec")
+                or ("-batch".startswith(x.split("=")[0]) and len(x.split("=")[0]) >= 2)
+                or x.startswith("--batch")
+                for x in args
+            ):
                 raise ToolError("ip exec and ip -batch are not allowed")
             return argv
         if prog in ("date", "ss"):
@@ -125,8 +140,9 @@ class HostShell(BaseTool):
                     break
                 if a.startswith("--"):
                     key = a.split("=", 1)[0]
-                    if key in ("--file", "--filter", "--reference", "--set") or \
-                            (len(key) > 2 and any(o.startswith(key) for o in ("--file", "--filter", "--reference", "--set"))):
+                    if key in ("--file", "--filter", "--reference", "--set") or (
+                        len(key) > 2 and any(o.startswith(key) for o in ("--file", "--filter", "--reference", "--set"))
+                    ):
                         raise ToolError(f"{prog} {key} reads a file or changes state and is not allowed")
                 elif a.startswith("-") and len(a) > 1:
                     bad = "fFrs" if prog == "date" else "F"

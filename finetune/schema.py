@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from .secrets import find_secrets
 
@@ -17,17 +18,11 @@ _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool
 
 @lru_cache(maxsize=1)
 def sentinel_tools() -> dict[str, dict]:
-    """Tool schemas Sentinel really uses, read from the tool classes (single source of truth)."""
+    """Schemas of every built-in tool Sentinel uses (tools.registry plus search_notes); no plug-ins."""
     from memory.tools import SearchNotesTool
-    from tools.exploitdb import SearchExploit
-    from tools.files import ListDir, ReadFile, WriteFile
-    from tools.nmap import NmapScan
-    from tools.shell import HostShell, KaliShell
-    from tools.web import Ffuf, Nikto, Whatweb
+    from tools.registry import builtin_schemas
 
-    classes = [KaliShell, HostShell, ReadFile, WriteFile, ListDir, NmapScan, Whatweb, Ffuf, Nikto, SearchExploit,
-               SearchNotesTool]
-    return {c.schema["function"]["name"]: c.schema for c in classes}
+    return {**builtin_schemas(), SearchNotesTool.schema["function"]["name"]: SearchNotesTool.schema}
 
 
 @dataclass
@@ -50,7 +45,11 @@ def _check_tool_def(t: Any, where: str, rep: Report) -> str | None:
         rep.errors.append(f"{where}: function.name must be a non-empty string")
         return None
     params = fn.get("parameters")
-    if not isinstance(params, dict) or params.get("type") != "object" or not isinstance(params.get("properties", {}), dict):
+    if (
+        not isinstance(params, dict)
+        or params.get("type") != "object"
+        or not isinstance(params.get("properties", {}), dict)
+    ):
         rep.errors.append(f"{where}: function.parameters must be a JSON-schema object with 'properties'")
         return None
     known = sentinel_tools().get(name)
@@ -117,7 +116,6 @@ def validate_example(ex: Any, rep: Report | None = None, prefix: str = "") -> Re
     seen_ids: set[str] = set()
     seen_user = False
     for i, m in enumerate(msgs):
-        w = f"{p}messages[{i}]"
         if not isinstance(m, dict):
             err(f"messages[{i}] must be an object")
             continue
@@ -156,7 +154,11 @@ def validate_example(ex: Any, rep: Report | None = None, prefix: str = "") -> Re
                     continue
                 for j, c in enumerate(calls):
                     cw = f"messages[{i}].tool_calls[{j}]"
-                    if not isinstance(c, dict) or c.get("type") != "function" or not isinstance(c.get("function"), dict):
+                    if (
+                        not isinstance(c, dict)
+                        or c.get("type") != "function"
+                        or not isinstance(c.get("function"), dict)
+                    ):
                         err(f"{cw} must be {{'id', 'type': 'function', 'function': {{'name', 'arguments'}}}}")
                         continue
                     cid = c.get("id")

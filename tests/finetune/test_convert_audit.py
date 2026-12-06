@@ -101,4 +101,7 @@ def test_searchsploit_local_search_is_used(rp):
 
 
 def test_other_no_target_tools_still_skipped(rp):
-    assert ca.build_example(rec(tool="kali_shell", args={"command": "id"}, scope_decision="no_target"), SYS, [], rp) is None
+    assert (
+        ca.build_example(rec(tool="kali_shell", args={"command": "id"}, scope_decision="no_target"), SYS, [], rp)
+        is None
+    )

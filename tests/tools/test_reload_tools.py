@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import main
+import agent.session as session_mod
 from core.config import load_config
 from memory.history import History
 from tools.files import WriteFile
@@ -33,10 +33,10 @@ def cfg(tmp_path):
 
 
 def session(cfg, monkeypatch, answer=False):
-    monkeypatch.setattr(main, "OpenAICompatLLM", lambda cfg: None)
+    monkeypatch.setattr(session_mod, "OpenAICompatLLM", lambda cfg: None)
     asked = []
     conf = SimpleNamespace(confirm=lambda p: asked.append(p) or answer)
-    return main.Session(cfg, conf, History(cfg=cfg), None), asked
+    return session_mod.Session(cfg, conf, History(cfg=cfg), None), asked
 
 
 def test_reload_adds_new_plugin_and_keeps_history(cfg, tmp_path, monkeypatch):
@@ -60,11 +60,10 @@ def test_reload_reports_plugin_errors(cfg, tmp_path, monkeypatch):
 def test_reload_keeps_switched_off_tools_off(cfg, tmp_path, monkeypatch):
     s, _ = session(cfg, monkeypatch)
     a = s.agent
-    a._gui_all_tools = (dict(a.tools), list(a.schemas))
-    a.tools.pop("web_search")  # the app switched web_search off
+    a.set_disabled({"web_search"})  # the app switched web_search off
     (tmp_path / "plugins" / "hello.yaml").write_text(GOOD)
     a.tools["reload_tools"].run()
-    assert "say_hello" in a.tools and "web_search" not in a.tools and "web_search" in a._gui_all_tools[0]
+    assert "say_hello" in a.tools and "web_search" not in a.tools and "web_search" in a.all_tools
 
 
 def test_plugin_write_shows_full_file_and_warning(cfg, tmp_path, monkeypatch):

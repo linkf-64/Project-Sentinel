@@ -30,12 +30,13 @@ sys.path.insert(0, str(ROOT))
 
 import soundfile as sf  # noqa: E402
 
-import main  # noqa: E402
+import agent.session as session_mod  # noqa: E402
 from core.config import load_config  # noqa: E402
 from memory.history import History  # noqa: E402
 from voice.audio_out import FakeSink  # noqa: E402
 from voice.stt import WhisperSTT  # noqa: E402
 from voice.tts import make_tts  # noqa: E402
+from voice.turns import text_bridge  # noqa: E402
 
 DEFAULT = ["tests/fixtures/kerberoast.wav", "tests/fixtures/scan_lab.wav"]
 
@@ -50,8 +51,8 @@ def one_turn(cfg, stt, tts, sink, audio, sr, history, ack: bool = True) -> dict:
     text = stt.transcribe(audio, sr)
     t_stt = time.monotonic() - t0
 
-    sess = main.Session(cfg, Decline(), history, None)
-    put, close, chunks = main.text_bridge()
+    sess = session_mod.Session(cfg, Decline(), history, None)
+    put, close, chunks = text_bridge()
     first_text: list[float] = []
 
     def on_text(c: str) -> None:
@@ -133,7 +134,10 @@ def main_cli(argv: list[str] | None = None) -> int:
 
     totals: list[float] = []
     acks: list[float] = []
-    print(f"\n{'clip':22} {'run':>3} {'stt':>6} {'ack':>6} {'llm_1st':>7} {'audio':>6} {'total':>6} {'+vad':>6}  transcript")
+    print(
+        f"\n{'clip':22} {'run':>3} {'stt':>6} {'ack':>6} {'llm_1st':>7} "
+        f"{'audio':>6} {'total':>6} {'+vad':>6}  transcript"
+    )
     for wav in a.wavs:
         audio, sr = sf.read(ROOT / wav, dtype="float32")
         if audio.ndim > 1:
@@ -145,8 +149,11 @@ def main_cli(argv: list[str] | None = None) -> int:
             if r["ack"] is not None:
                 acks.append(r["ack"])
             vad = r["total"] + vad_s if r["total"] is not None else None
-            print(f"{Path(wav).name:22} {i:>3} {fmt(r['stt'])} {fmt(r['ack'])} {fmt(r['llm_1st']):>7} {fmt(r['audio'])} "
-                  f"{fmt(r['total'])} {fmt(vad)}  {r['text'][:50]!r}", flush=True)
+            print(
+                f"{Path(wav).name:22} {i:>3} {fmt(r['stt'])} {fmt(r['ack'])} {fmt(r['llm_1st']):>7} {fmt(r['audio'])} "
+                f"{fmt(r['total'])} {fmt(vad)}  {r['text'][:50]!r}",
+                flush=True,
+            )
 
     if not totals:
         print("\nno audio was produced")

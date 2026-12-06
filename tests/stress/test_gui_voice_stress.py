@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -78,12 +79,16 @@ class FakeTool:
 
 
 class FakeAgent:
-    def __init__(self):
-        self.tools = {n: FakeTool(n) for n in ("nmap_scan", "nikto", "ffuf")}
-        self.schemas = [t.schema for t in self.tools.values()]
+    """The tool-set part of agent.loop.Agent: all_tools, set_disabled, on_tool."""
 
-    def set_tools(self, new):
-        self.tools = dict(new)
+    def __init__(self):
+        self.all_tools = {n: FakeTool(n) for n in ("nmap_scan", "nikto", "ffuf")}
+        self.on_tool = None
+        self.set_disabled(())
+
+    def set_disabled(self, names):
+        self.tools = {n: t for n, t in self.all_tools.items() if n not in set(names)}
+        self.schemas = [t.schema for t in self.tools.values()]
 
 
 class SS:
@@ -227,7 +232,7 @@ def test_engine_send_right_after_done_eventually_works(engine):
     busy_hits = 0
     for _ in range(100):
         done = threading.Event()
-        engine.send("a", lambda c: None, lambda r: done.set())
+        engine.send("a", lambda c: None, lambda r, done=done: done.set())
         assert done.wait(3)
         try:
             engine.send("b", lambda c: None, lambda r: None)
@@ -252,7 +257,9 @@ def test_engine_settings_switch_when_idle(engine):
     with pytest.raises(ValueError):
         engine.set_mode("nonsense")
     with pytest.raises(ValueError):
-        engine.set_model(engine.model + "-does-not-exist") if engine.allowed_models() else (_ for _ in ()).throw(ValueError)
+        engine.set_model(engine.model + "-does-not-exist") if engine.allowed_models() else (_ for _ in ()).throw(
+            ValueError
+        )
 
 
 def test_engine_settings_refused_while_busy(engine):
@@ -442,9 +449,9 @@ def test_engine_history_error_during_turn(engine, excs):
 
 def test_engine_history_closed_list_and_search_raise_cleanly(engine):
     engine.history._db.close()
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.ProgrammingError):
         engine.list_sessions()          # callers (GUI refresh_sessions) catch this and show an error
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.ProgrammingError):
         engine.search_sessions("x")
 
 
@@ -706,7 +713,13 @@ def test_win_confirm_approve_deny_and_wrong_words(app, win):
         return "ok"
 
     SS.body = body
-    for typed, expected in (("CONFIRM", True), ("confirm", True), ("  confirm ", True), ("yes", False), ("confirmed", False)):
+    for typed, expected in (
+        ("CONFIRM", True),
+        ("confirm", True),
+        ("  confirm ", True),
+        ("yes", False),
+        ("confirmed", False),
+    ):
         results.clear()
         t = QTimer()
 
@@ -998,7 +1011,7 @@ def test_win_html_in_model_output_is_escaped_not_interpreted(app, win):
 
 def test_win_hostile_tool_args_and_names(app, win, excs):
     nasty = ["<b>x</b>", "\x1b[31m", "A" * 100000, "\u202e" + "cod", "a\nb\nc" * 100, "&nbsp;<img src=x>"]
-    for i, s in enumerate(nasty):
+    for s in nasty:
         win.on_tool("start", s[:50], {"target": s, "cmd": s})
         win.on_tool("end", s[:50], {"target": s, "cmd": s})
     for args in (None, "string args", 5, [1, 2], {"k": {"nested": [1, 2]}}, {"target": ["10.0.0.1", 5]}):
@@ -1315,7 +1328,9 @@ def test_code_block_is_replaced_by_one_notice_per_reply():
     assert out.count(CODE_NOTICE) == 1 and "nmap" not in " ".join(out) and "sqlmap" not in " ".join(out)
 
 
-@pytest.mark.parametrize("text", ["", "   ", "\n\n", "***", "---", "```", "``", "`", "# ", "!!! ??? ...", "…", "| - | - |", "> > >", "[ ]"])
+@pytest.mark.parametrize(
+    "text", ["", "   ", "\n\n", "***", "---", "```", "``", "`", "# ", "!!! ??? ...", "…", "| - | - |", "> > >", "[ ]"]
+)
 def test_only_markdown_symbols_or_whitespace_speak_nothing(text):
     assert [s for s in split_text(text) if s != CODE_NOTICE] == []
     assert stream_split(text, 1) == split_text(text)
@@ -1377,7 +1392,12 @@ def test_clean_keeps_non_latin_text():
 
 def test_clean_html_and_urls_characterization():
     # Not asserted as a bug: URLs and HTML tags are read out as written. Documented in the report.
-    print("[info] url ->", split_text("See https://example.com/a?b=1 now."), "| html ->", split_text("Use <b>bold</b> tags"))
+    print(
+        "[info] url ->",
+        split_text("See https://example.com/a?b=1 now."),
+        "| html ->",
+        split_text("Use <b>bold</b> tags"),
+    )
 
 
 # =====================================================================================================
@@ -1389,14 +1409,38 @@ from voice.listener import Listener, is_stop_phrase  # noqa: E402
 PHRASES = ["sentinel stop", "stop sentinel"]
 
 
-@pytest.mark.parametrize("text", ["Sentinel, STOP!", "stop sentinel.", "STOP, Sentinel", "  sentinel   stop  ", "Sentinel-stop",
-                                  "okay sentinel stop please", "SENTINEL. Stop.", "stop... sentinel"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sentinel, STOP!",
+        "stop sentinel.",
+        "STOP, Sentinel",
+        "  sentinel   stop  ",
+        "Sentinel-stop",
+        "okay sentinel stop please",
+        "SENTINEL. Stop.",
+        "stop... sentinel",
+    ],
+)
 def test_stop_phrase_positive(text):
     assert is_stop_phrase(text, PHRASES)
 
 
-@pytest.mark.parametrize("text", ["don't stop", "stop the scan", "keep going sentinel", "sentinel scan", "stop", "sentinel",
-                                  "", "   ", "!!!", "scan the host"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "don't stop",
+        "stop the scan",
+        "keep going sentinel",
+        "sentinel scan",
+        "stop",
+        "sentinel",
+        "",
+        "   ",
+        "!!!",
+        "scan the host",
+    ],
+)
 def test_stop_phrase_near_misses_do_not_stop(text):
     assert not is_stop_phrase(text, PHRASES)
 
@@ -1463,11 +1507,12 @@ def test_listener_stop_phrase_variants_fire_kill_not_yield(vcfg, wav, pad):
     for spoken, should_kill in (("Sentinel, STOP!", True), ("stop sentinel.", True), ("don't stop", False),
                                 ("stop the scan", False), ("scan the lab", False)):
         src, kills = AudioSource(), []
-        L = Listener(vcfg, stt=ScriptSTT(spoken), source=src, on_kill=lambda: kills.append(1), enable_ptt_socket=False)
+        L = Listener(vcfg, stt=ScriptSTT(spoken), source=src, on_kill=lambda kills=kills: kills.append(1),
+                     enable_ptt_socket=False)
         for i in range(0, len(pad(wav("stop"))), 512):
             src.push(pad(wav("stop"))[i:i + 512])
         stt = L.stt
-        out, err = run_listener(L, 6, until=lambda: stt.calls >= 1)
+        out, err = run_listener(L, 6, until=lambda stt=stt: stt.calls >= 1)
         assert err == []
         assert bool(kills) == should_kill, spoken
         assert (len(out) == 0) == should_kill, spoken
@@ -1524,7 +1569,7 @@ def test_listen_loop_sentinel_on_failure(vcfg, wav, pad):
     t.join(6)
     assert not t.is_alive()
     assert q.get(timeout=1) is LISTEN_FAILED                  # identity sentinel
-    assert any("Listener error" in l for l in c.lines)         # markup in the message is escaped, no MarkupError
+    assert any("Listener error" in ln for ln in c.lines)         # markup in the message is escaped, no MarkupError
 
 
 def test_listen_loop_skips_empty_text(vcfg, wav, pad):
@@ -1538,7 +1583,9 @@ def test_listen_loop_skips_empty_text(vcfg, wav, pad):
         src.push(audio[i:i + 512])
     L = Listener(vcfg, stt=ScriptSTT("   "), source=src, enable_ptt_socket=False)
     q: queue.Queue = queue.Queue()
-    threading.Thread(target=listen_loop, args=(L, q, type("C", (), {"print": lambda *a, **k: None})()), daemon=True).start()
+    threading.Thread(
+        target=listen_loop, args=(L, q, type("C", (), {"print": lambda *a, **k: None})()), daemon=True
+    ).start()
     time.sleep(3)
     L.close()
     assert q.empty()
@@ -1658,8 +1705,12 @@ def test_vad_silence_only_long(vcfg):
 
 def test_vad_constant_noise_and_dc_offset_terminates(vcfg):
     rng = np.random.default_rng(3)
-    for label, sig in (("white 0.3", rng.normal(0, 0.3, SR * 40)), ("white 0.9", rng.uniform(-0.9, 0.9, SR * 40)),
-                       ("dc 0.5", np.full(SR * 20, 0.5)), ("sine 440", 0.5 * np.sin(2 * np.pi * 440 * np.arange(SR * 20) / SR))):
+    for label, sig in (
+        ("white 0.3", rng.normal(0, 0.3, SR * 40)),
+        ("white 0.9", rng.uniform(-0.9, 0.9, SR * 40)),
+        ("dc 0.5", np.full(SR * 20, 0.5)),
+        ("sine 440", 0.5 * np.sin(2 * np.pi * 440 * np.arange(SR * 20) / SR)),
+    ):
         ep = Endpointer(vcfg)
         evs = run_ep(ep, sig.astype(np.float32))
         longest = max([len(e.audio) / SR for e in ends(evs)] + [0])
@@ -2020,8 +2071,21 @@ def test_tts_two_concurrent_speak_streams_second_wins():
     assert "Bravo one." in tts.synthed and "Bravo two." in tts.synthed
 
 
-@pytest.mark.parametrize("chunks", [[""], ["", "", ""], ["   "], ["\n\n"], ["***"], ["```"], ["---", "###", "* * *"], [], [""] * 500,
-                                    ["Hello", "", " ", "world.", ""]])
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [""],
+        ["", "", ""],
+        ["   "],
+        ["\n\n"],
+        ["***"],
+        ["```"],
+        ["---", "###", "* * *"],
+        [],
+        [""] * 500,
+        ["Hello", "", " ", "world.", ""],
+    ],
+)
 def test_tts_empty_whitespace_and_symbol_chunks_do_not_hang(chunks):
     sink = FakeSink(realtime=False)
     tts = FTTS(sink)
@@ -2244,7 +2308,8 @@ def test_state_huge_file_loads_fast(tmp_path):
             st.is_pinned(f"sid{n - 1 - i}")
     assert TIMINGS["gui_state load 20k pins + 20k chats"] < 3
     del st
-    gc.collect()   # a big live heap makes every later Qt-heavy test in this process crawl (observed: 500 cards 5 s -> minutes)
+    # a big live heap makes every later Qt-heavy test in this process crawl (observed: 500 cards 5 s -> minutes)
+    gc.collect()
 
 
 def test_soft_breaks_leave_normal_tokens_and_copy_is_clean(app):

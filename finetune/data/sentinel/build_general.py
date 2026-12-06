@@ -31,6 +31,10 @@ from finetune.schema import sentinel_tools  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
+# The tools each training row lists. A fixed set, so the dataset does not change when a tool is added to Sentinel.
+TRAIN_TOOLS = ("ffuf", "host_shell", "kali_shell", "list_dir", "nikto", "nmap_scan", "read_file", "search_notes",
+               "searchsploit", "whatweb", "write_file")
+
 # (user, reply) or (user, reply, tool_name, args)
 GENERAL = [
     # greetings and small talk
@@ -105,7 +109,7 @@ def main() -> int:
         print("error: system prompt not found", file=sys.stderr)
         return 1
     reg = sentinel_tools()
-    tools = [reg[k] for k in sorted(reg)]
+    tools = [reg[k] for k in TRAIN_TOOLS]
     phrases = [p.lower() for p in ft["eval"]["refusal_phrases"]]
     host_allow = set(ftcfg.load_root_config()["tools"]["shell"]["host_allowlist"])
 

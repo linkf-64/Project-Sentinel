@@ -16,12 +16,14 @@ from typing import Any
 from core.interfaces import Confirmer, ToolResult
 
 from .audit import AuditLog
-from .cmdscan import FILE_EXT as _FILE_EXT, NetInfo, analyse, base as _prog_base, destructive_tokens, is_hostname, unwrap, split_commands, INTERPRETERS
+from .cmdscan import FILE_EXT as _FILE_EXT
+from .cmdscan import INTERPRETERS, NetInfo, analyse, destructive_tokens, is_hostname, split_commands, unwrap
+from .cmdscan import base as _prog_base
 from .scope import Scope
 
 # ---------------------------------------------------------------- process runner
 _active: set[subprocess.Popen] = set()
-_jobs: dict[int, "KaliArgv"] = {}
+_jobs: dict[int, KaliArgv] = {}
 _aborted: set[int] = set()
 _plock = threading.Lock()
 
@@ -45,7 +47,7 @@ def _killpg(p: subprocess.Popen) -> None:
             pass
 
 
-def kill_job(job: "KaliArgv") -> None:
+def kill_job(job: KaliArgv) -> None:
     """Kill the in-container process group of a kali job: TERM, then KILL after ~1s."""
     script = (f'p=$(cat {job.pidfile} 2>/dev/null) || exit 0; kill -TERM -- -"$p"; sleep 1; '
               f'kill -KILL -- -"$p"; rm -f {job.pidfile}')
@@ -304,7 +306,9 @@ class BaseTool:
         p = run_process(plan.argv, plan.timeout)
         return self.finish(p)
 
-    def finish(self, p: ProcResult, summary: str = "", data: dict | None = None, output: str | None = None) -> ToolResult:
+    def finish(
+        self, p: ProcResult, summary: str = "", data: dict | None = None, output: str | None = None
+    ) -> ToolResult:
         """Build a ToolResult. Non-zero exit / timeout / abort => ok=False with the stderr tail.
         `output` is the compact model-facing text; the full raw stdout goes to data["raw"] (and the audit log)."""
         data = dict(data or {})
@@ -346,10 +350,17 @@ class BaseTool:
         state = {"scope": "n/a", "confirmed": None, "command": None, "exit": None}
 
         def done(res: ToolResult) -> ToolResult:
-            self.audit.log(tool=self.name, args=kw, risk=self.risk, scope=state["scope"],
-                           confirmed=state["confirmed"], command=state["command"], exit_code=state["exit"],
-                           duration_s=time.monotonic() - t0,
-                           output=(res.data.get("raw") if isinstance(res.data, dict) else None) or res.output or res.summary)
+            self.audit.log(
+                tool=self.name,
+                args=kw,
+                risk=self.risk,
+                scope=state["scope"],
+                confirmed=state["confirmed"],
+                command=state["command"],
+                exit_code=state["exit"],
+                duration_s=time.monotonic() - t0,
+                output=(res.data.get("raw") if isinstance(res.data, dict) else None) or res.output or res.summary,
+            )
             return res
 
         try:
@@ -386,7 +397,11 @@ class BaseTool:
                 why = "excluded from scope" if d.contained else "out of scope"
                 return done(ToolResult(False, d.reason, f"Blocked: {d.target} is {why}.", blocked=True))
         oos = [d for d in decisions if not d.in_scope and d not in soft]
-        state["scope"] = "in_scope" if plan.targets and not oos and not soft else ("no_target" if not plan.targets else "out_of_scope")
+        state["scope"] = (
+            "in_scope"
+            if plan.targets and not oos and not soft
+            else ("no_target" if not plan.targets else "out_of_scope")
+        )
 
         if plan.excluded_ok:
             state["scope"] += ";excluded_skipped:" + ",".join(a for v in plan.excluded_ok.values() for a in v)

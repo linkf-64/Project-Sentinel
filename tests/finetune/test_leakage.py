@@ -10,8 +10,12 @@ def synthetic(n_families=12, per_family=4):
     rows = []
     for f in range(n_families):
         for k in range(per_family):
-            rows.append(ex(f"Family{'x' * f} tool number {f} run on host{k}.acme-corp.example now please, step {chr(97 + f)}.",
-                           answer=f"answer {f}-{k}"))
+            rows.append(
+                ex(
+                    f"Family{'x' * f} tool number {f} run on host{k}.acme-corp.example now please, step {chr(97 + f)}.",
+                    answer=f"answer {f}-{k}",
+                )
+            )
     return rows
 
 
@@ -58,7 +62,8 @@ def test_leak_check_clean_data_passes():
 
 
 def test_near_duplicates_land_in_same_group():
-    long = "Explain in detail how kerberoasting works against service accounts in a Windows domain, including the ticket request, offline cracking and mitigations"
+    long = ("Explain in detail how kerberoasting works against service accounts in a Windows domain, "
+            "including the ticket request, offline cracking and mitigations")
     rows = [ex(long), ex(long + " today"), ex("What is a reverse proxy?")]
     assert sorted(len(g) for g in L.build_groups(rows)) == [1, 2]
 

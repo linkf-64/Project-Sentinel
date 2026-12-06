@@ -58,7 +58,7 @@ def env(tmp_path, monkeypatch):
 
     for mod in ("tools.base", "tools.shell", "tools.nmap", "tools.web", "tools.exploitdb"):
         monkeypatch.setattr(f"{mod}.run_process", fake_run, raising=False)
-    e.audit_lines = lambda: [json.loads(l) for l in Path(cfg["tools"]["audit_log"]).read_text().splitlines()]
+    e.audit_lines = lambda: [json.loads(ln) for ln in Path(cfg["tools"]["audit_log"]).read_text().splitlines()]
 
     def mk(cls):
         return cls(cfg, e.confirmer, e.scope, e.audit)

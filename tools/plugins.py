@@ -39,9 +39,9 @@ import yaml
 from core.config import ROOT
 from core.interfaces import ToolResult
 
-from .cmdscan import NET_PROGS, base as _base, is_net_prog, unwrap
-from .base import (BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, netscan, run_process,
-                   schema)
+from .base import BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, netscan, run_process, schema
+from .cmdscan import NET_PROGS, is_net_prog, unwrap
+from .cmdscan import base as _base
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")

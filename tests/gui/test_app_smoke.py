@@ -11,7 +11,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.config import load_config  # noqa: E402
 from gui.app import ConfirmDialog, MainWindow, make_app  # noqa: E402
@@ -80,7 +79,8 @@ def win(app):
     class R:
         def raise_for_status(self): pass
         # names exactly as Ollama reports them (":latest" suffix)
-        def json(self): return {"models": [{"name": n} for n in ("sentinel-ft:latest", "sentinel-ft-heretic:latest", "other")]}
+        def json(self):
+            return {"models": [{"name": n} for n in ("sentinel-ft:latest", "sentinel-ft-heretic:latest", "other")]}
 
     eng = Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_get=lambda url, timeout: R())
     w = MainWindow(eng)
@@ -177,7 +177,11 @@ def test_confirm_dialog_cancel_denies(app, win):
 
 def test_models_status_and_new_session(app, win):
     assert pump(app, lambda: win._installed is not None)
-    assert [win.model_box.itemText(i) for i in range(win.model_box.count())] == ["Qwen 3.5 9B", "Sentinel", "Sentinel Heretic"]
+    assert [win.model_box.itemText(i) for i in range(win.model_box.count())] == [
+        "Qwen 3.5 9B",
+        "Sentinel",
+        "Sentinel Heretic",
+    ]
     m = win.model_box.model()
     assert not m.item(0).isEnabled()                    # qwen3.5:9b is not installed in this fake Ollama
     assert m.item(1).isEnabled() and m.item(2).isEnabled()
@@ -224,8 +228,12 @@ def _send_key(app, w, kind):
 
 def test_mic_click_while_loading_keeps_voice_on(app, win, monkeypatch):
     calls = []
-    monkeypatch.setattr(win.engine, "start_voice", lambda *a: calls.append("start") or setattr(win.engine, "_voice_on", True))
-    monkeypatch.setattr(win.engine, "stop_voice", lambda: calls.append("stop") or setattr(win.engine, "_voice_on", False))
+    monkeypatch.setattr(
+        win.engine, "start_voice", lambda *a: calls.append("start") or setattr(win.engine, "_voice_on", True)
+    )
+    monkeypatch.setattr(
+        win.engine, "stop_voice", lambda: calls.append("stop") or setattr(win.engine, "_voice_on", False)
+    )
     win.mic_clicked()  # voice on, listener not ready yet (models load)
     assert win.voice_action.isChecked() and calls == ["start"]
     win.mic_clicked()  # second click during loading is ignored

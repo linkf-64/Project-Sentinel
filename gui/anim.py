@@ -8,8 +8,17 @@ they do not keep interfering with normal painting.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QParallelAnimationGroup,
-                            QPropertyAnimation, QRect, QTimer, QVariantAnimation)
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QRect,
+    QTimer,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 

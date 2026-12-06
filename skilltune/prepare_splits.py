@@ -15,7 +15,7 @@ MODELS = {"sentinel-ft-heretic": ("regular", "kali"), "sentinel-ft": ("regular",
 
 
 def load() -> list[dict]:
-    rows = [json.loads(l) for l in QUESTIONS.read_text().splitlines() if l.strip()]
+    rows = [json.loads(ln) for ln in QUESTIONS.read_text().splitlines() if ln.strip()]
     n = {"regular": 0, "kali": 0}
     for r in rows:
         n[r["mode"]] += 1

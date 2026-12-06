@@ -14,7 +14,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -109,8 +108,11 @@ def build_modelfile(gguf: str, base_modelfile: str | None, parameters: dict | No
     if base_modelfile:
         kept = [(d, v) for d, v in parse_modelfile(base_modelfile) if d in KEEP_DIRECTIVES]
     if not any(d == "TEMPLATE" for d, _ in kept):
-        kept = [("TEMPLATE", f'"""{FALLBACK_TEMPLATE}"""')] + [("PARAMETER", f"stop {json.dumps(s)}") for s in FALLBACK_STOPS] \
+        kept = (
+            [("TEMPLATE", f'"""{FALLBACK_TEMPLATE}"""')]
+            + [("PARAMETER", f"stop {json.dumps(s)}") for s in FALLBACK_STOPS]
             + [(d, v) for d, v in kept if d != "TEMPLATE"]
+        )
     names = {k for k in parameters}
     lines = [f"FROM {gguf}"]
     for d, v in kept:
@@ -132,8 +134,11 @@ def ollama_base_modelfile(tag: str, log=print) -> str | None:
         return None
     r = subprocess.run(["ollama", "show", "--modelfile", tag], capture_output=True, text=True)
     if r.returncode != 0:
-        log(f"note: `ollama show --modelfile {tag}` failed ({r.stderr.strip()[:120]}); using the built-in ChatML template. "
-            f"Pull the base first: ollama pull {tag}")
+        log(
+            f"note: `ollama show --modelfile {tag}` failed ({r.stderr.strip()[:120]}); "
+            "using the built-in ChatML template. "
+            f"Pull the base first: ollama pull {tag}"
+        )
         return None
     return r.stdout
 
@@ -155,7 +160,9 @@ class ChecksumError(RuntimeError):
 def _download_verified(url: str, dest: Path, expected: str | None, what: str, log=print) -> None:
     """Download url to dest and check its sha256 against the pinned value. On mismatch, delete it and raise."""
     if not expected:
-        raise ChecksumError(f"no pinned sha256 for {what} in finetune.export.llama_cpp; refusing to use an unverified download")
+        raise ChecksumError(
+            f"no pinned sha256 for {what} in finetune.export.llama_cpp; refusing to use an unverified download"
+        )
     got = _download(url, dest)
     if got.lower() != expected.lower():
         dest.unlink(missing_ok=True)
@@ -178,7 +185,9 @@ def fetch_llama_cpp(lc: dict, need_quantize: bool = True, log=print) -> Path:
     if not (d / "convert_hf_to_gguf.py").is_file():
         src = d / f"src-{tag}.tar.gz"
         log(f"downloading llama.cpp {tag} converter ...")
-        _download_verified(lc["source_url"].format(tag=tag), src, lc.get("source_sha256"), f"llama.cpp {tag} source", log)
+        _download_verified(
+            lc["source_url"].format(tag=tag), src, lc.get("source_sha256"), f"llama.cpp {tag} source", log
+        )
         with tarfile.open(src) as t:
             want = []
             for m in t.getmembers():
@@ -216,12 +225,18 @@ def run_cmd(cmd: list[str], env: dict | None = None, log=print) -> None:
 
 
 # ------------------------------------------------------------------ merge
-def merge_adapter(adapter_dir: Path, base: str, merged_dir: Path, dtype: str, auto_class: str, device: str, log=print) -> None:
+def merge_adapter(
+    adapter_dir: Path, base: str, merged_dir: Path, dtype: str, auto_class: str, device: str, log=print
+) -> None:
     import torch
     import transformers
     from peft import PeftModel
 
-    cls = transformers.AutoModelForImageTextToText if auto_class == "image_text_to_text" else transformers.AutoModelForCausalLM
+    cls = (
+        transformers.AutoModelForImageTextToText
+        if auto_class == "image_text_to_text"
+        else transformers.AutoModelForCausalLM
+    )
     log(f"merging {adapter_dir} into {base} ({cls.__name__}, {dtype}) ...")
     model = cls.from_pretrained(base, dtype=getattr(torch, dtype), device_map=device if device != "cpu" else None)
     model = PeftModel.from_pretrained(model, str(adapter_dir))
@@ -253,7 +268,9 @@ def run(a: argparse.Namespace) -> int:
             print(f"error: no adapter in {adapter_dir}. Run train first.", file=sys.stderr)
             return 1
         base = a.base_model or meta.get("base_model") or bc["base_model"]
-        auto_class = a.merge_class or ("image_text_to_text" if "ConditionalGeneration" in meta.get("model_class", "") else "causal_lm")
+        auto_class = a.merge_class or (
+            "image_text_to_text" if "ConditionalGeneration" in meta.get("model_class", "") else "causal_lm"
+        )
         if not a.skip_merge:
             merge_adapter(adapter_dir, base, merged_dir, a.merge_dtype or ec.get("merge_dtype", "bfloat16"), auto_class,
                           a.merge_device or ec.get("merge_device", "cpu"))
@@ -283,7 +300,10 @@ def run(a: argparse.Namespace) -> int:
                 return 1
             f16 = gguf_dir / f"{name}-f16.gguf"
             run_cmd([sys.executable, conv, merged_dir, "--outfile", f16, "--outtype", "f16"], env)
-            qenv = {**os.environ, "LD_LIBRARY_PATH": str(quantize.parent) + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")}
+            qenv = {
+                **os.environ,
+                "LD_LIBRARY_PATH": str(quantize.parent) + os.pathsep + os.environ.get("LD_LIBRARY_PATH", ""),
+            }
             run_cmd([quantize, f16, final, quant], qenv)
             if not a.keep_f16:
                 f16.unlink(missing_ok=True)
@@ -303,7 +323,9 @@ def run(a: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="finetune.export", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="finetune.export", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--backend", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--config")
     ap.add_argument("--adapter-dir")
@@ -320,7 +342,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--merge-class", choices=["causal_lm", "image_text_to_text"])
     ap.add_argument("--skip-merge", action="store_true", help="reuse files already in merged_dir")
     ap.add_argument("--modelfile-only", action="store_true", help="only write the Modelfile for an existing --gguf")
-    ap.add_argument("--fetch-llama-cpp", action="store_true", help="download the pinned llama.cpp converter and llama-quantize")
+    ap.add_argument(
+        "--fetch-llama-cpp", action="store_true", help="download the pinned llama.cpp converter and llama-quantize"
+    )
     ap.add_argument("--llama-cpp-dir")
     ap.add_argument("--keep-f16", action="store_true")
     ap.add_argument("--ollama-create", action="store_true", help="run `ollama create` when done")

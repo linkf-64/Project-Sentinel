@@ -12,8 +12,7 @@ from tools.scope import Scope
 from tools.shell import HostShell, KaliShell
 from tools.web import Whatweb
 
-from .conftest import HOSTS, SCOPE, FakeConfirmer, resolver
-
+from .conftest import SCOPE, FakeConfirmer, resolver
 
 # ---------------------------------------------------------------- S1 kali_shell scope bypass
 BYPASS = ["nmap 2886729729", "curl 0xac1e0001", "nmap 2001:db8::1", "curl [2606:4700::1111]", "ssh root@8.8.8.8",
@@ -178,8 +177,20 @@ def test_host_shell_recursive_grep_skips_protected_dirs(env):
 
 
 # ---------------------------------------------------------------- S6 write deny + plugin rules
-@pytest.mark.parametrize("path", ["scope.yaml", "config.yaml", "tools/base.py", "agent/loop.py", "core/config.py",
-                                  "plugins/new_tool.py", "docker/docker-compose.yml", "main.py", "./tools/../tools/x.py"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scope.yaml",
+        "config.yaml",
+        "tools/base.py",
+        "agent/loop.py",
+        "core/config.py",
+        "plugins/new_tool.py",
+        "docker/docker-compose.yml",
+        "main.py",
+        "./tools/../tools/x.py",
+    ],
+)
 def test_write_file_refuses_safety_layer(env, path):
     env.confirmer.answer = True
     r = env.mk(WriteFile).run(path=path, content="x")

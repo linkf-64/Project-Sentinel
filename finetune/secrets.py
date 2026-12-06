@@ -6,10 +6,18 @@ from dataclasses import dataclass
 
 # (kind, regex). A regex with a named group "secret" masks only that group; otherwise the whole match.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("private-key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", re.S)),
+    (
+        "private-key",
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", re.S
+        ),
+    ),
     ("private-key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b")),
-    ("aws-secret-key", re.compile(r"(?i)aws_?secret_?(?:access_?)?key['\"]?\s*[=:]\s*['\"]?(?P<secret>[A-Za-z0-9/+=]{40})")),
+    (
+        "aws-secret-key",
+        re.compile(r"(?i)aws_?secret_?(?:access_?)?key['\"]?\s*[=:]\s*['\"]?(?P<secret>[A-Za-z0-9/+=]{40})"),
+    ),
     ("github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
     ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b")),
@@ -19,14 +27,25 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     ("bearer-token", re.compile(r"(?i)\bbearer\s+(?P<secret>[A-Za-z0-9_\-\.=]{20,})")),
     ("url-credentials", re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<secret>[^\s/@]+)@")),
-    ("password-flag", re.compile(r"(?i)(?:(?<![\w-])--?pass(?:word)?|sshpass\s+-p)[= ]\s*(?P<secret>'[^']+'|\"[^\"]+\"|[^\s'\"-][^\s'\"]*)")),
-    ("credential-assignment", re.compile(
-        r"(?i)(?<!:)\b(?:password|passwd|pwd|secret|api[_\-]?key|apikey|access[_\-]?token|auth[_\-]?token|token|client[_\-]?secret)"
-        r"['\"]?\s*[=:]\s*['\"]?(?P<secret>[^\s'\"<>$`{}()\[\],;]{6,})")),
+    (
+        "password-flag",
+        re.compile(
+            r"(?i)(?:(?<![\w-])--?pass(?:word)?|sshpass\s+-p)[= ]\s*(?P<secret>'[^']+'|\"[^\"]+\"|[^\s'\"-][^\s'\"]*)"
+        ),
+    ),
+    (
+        "credential-assignment",
+        re.compile(
+            r"(?i)(?<!:)\b(?:password|passwd|pwd|secret|api[_\-]?key|apikey|access[_\-]?token|auth[_\-]?token|token|client[_\-]?secret)"
+            r"['\"]?\s*[=:]\s*['\"]?(?P<secret>[^\s'\"<>$`{}()\[\],;]{6,})"
+        ),
+    ),
 ]
 
 # Values that are clearly placeholders, not secrets.
-_PLACEHOLDER = re.compile(r"(?i)^(?:x{3,}|\*{3,}|\.{3,}|<.*>|\[redacted.*\]|your[_\-].*|changeme|example|password|none|null|true|false|\$\w+|\$\{.*\})$")
+_PLACEHOLDER = re.compile(
+    r"(?i)^(?:x{3,}|\*{3,}|\.{3,}|<.*>|\[redacted.*\]|your[_\-].*|changeme|example|password|none|null|true|false|\$\w+|\$\{.*\})$"
+)
 
 
 @dataclass(frozen=True)

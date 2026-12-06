@@ -7,7 +7,16 @@ import pytest
 from core.config import load_config
 from tools.audit import AuditLog
 from tools.base import ToolError
-from tools.internet import UNTRUSTED, parse_searxng, reset_block, FetchPage, WebSearch, check_url, html_to_text, parse_ddg
+from tools.internet import (
+    UNTRUSTED,
+    FetchPage,
+    WebSearch,
+    check_url,
+    html_to_text,
+    parse_ddg,
+    parse_searxng,
+    reset_block,
+)
 from tools.scope import Scope
 
 from .conftest import SCOPE
@@ -19,7 +28,7 @@ DDG_HTML = """
 <div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&amp;rut=x">Two</a>
 <a class="result__snippet">Second &amp; snippet</a></div>
 <div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a></div>
-"""
+"""  # noqa: E501
 
 IPS = {"nmap.org": "45.33.49.119", "example.org": "93.184.215.14", "evil.test": "10.0.0.5",
        "lab.example.com": "172.30.0.11", "v6.example.com": "::1", "mapped.example.com": "::ffff:127.0.0.1"}
@@ -141,12 +150,18 @@ def test_html_to_text_collapses_space():
     assert title == "T" and text == "a\n\nb\n\nc"
 
 
-SEARX = {"results": [
-    {"title": "NVD -  CVE-2024-6387", "url": "https://nvd.nist.gov/vuln/detail/cve-2024-6387", "content": "OpenSSH  race"},
-    {"title": "Broken brave link", "url": "http:///go/v1/abc", "content": "x"},
-    {"title": "dup", "url": "https://nvd.nist.gov/vuln/detail/cve-2024-6387", "content": "y"},
-    {"title": "Cisco", "url": "https://sec.cloudapps.cisco.com/a", "content": ""},
-]}
+SEARX = {
+    "results": [
+        {
+            "title": "NVD -  CVE-2024-6387",
+            "url": "https://nvd.nist.gov/vuln/detail/cve-2024-6387",
+            "content": "OpenSSH  race",
+        },
+        {"title": "Broken brave link", "url": "http:///go/v1/abc", "content": "x"},
+        {"title": "dup", "url": "https://nvd.nist.gov/vuln/detail/cve-2024-6387", "content": "y"},
+        {"title": "Cisco", "url": "https://sec.cloudapps.cisco.com/a", "content": ""},
+    ]
+}
 
 
 def test_parse_searxng_drops_broken_and_duplicate_urls():

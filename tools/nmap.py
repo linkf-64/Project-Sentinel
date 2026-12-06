@@ -6,8 +6,8 @@ import shlex
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
-from .cmdscan import ambiguous_ip
 from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
+from .cmdscan import ambiguous_ip
 
 PROFILES = {
     "quick": "-T4 -F",

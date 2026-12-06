@@ -11,9 +11,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+import agent.session as session_mod  # noqa: E402
 import main  # noqa: E402
 from core.config import load_config  # noqa: E402
 from memory.history import History  # noqa: E402
+from voice.turns import text_bridge  # noqa: E402
 
 
 class ScriptedLLM:
@@ -45,10 +47,10 @@ def cfg(tmp_path):
 
 def make_session(cfg, script, answers, monkeypatch):
     llm = ScriptedLLM(script)
-    monkeypatch.setattr(main, "OpenAICompatLLM", lambda cfg: llm)
+    monkeypatch.setattr(session_mod, "OpenAICompatLLM", lambda cfg: llm)
     asked: list[str] = []
     conf = main.TypedConfirmer(ask=lambda p: (asked.append(p), answers.pop(0))[1])
-    sess = main.Session(cfg, conf, History(cfg=cfg), None)
+    sess = session_mod.Session(cfg, conf, History(cfg=cfg), None)
     return sess, llm, asked
 
 
@@ -62,8 +64,13 @@ def test_out_of_scope_scan_is_blocked_and_audited(cfg, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: ran.append(a) or pytest.fail("must not run"))
     sess, llm, asked = make_session(
         cfg,
-        [[call("nmap_scan", target="10.10.10.10")], [{"content": "That target is out of scope, so I did not scan it."}]],
-        answers=["no"], monkeypatch=monkeypatch)
+        [
+            [call("nmap_scan", target="10.10.10.10")],
+            [{"content": "That target is out of scope, so I did not scan it."}],
+        ],
+        answers=["no"],
+        monkeypatch=monkeypatch,
+    )
     out = []
     sess.turn("scan 10.10.10.10", out.append)
 
@@ -94,7 +101,7 @@ def test_history_persisted_and_resumable(cfg, monkeypatch):
 
 
 def test_text_bridge_streams_in_order():
-    put, close, it = main.text_bridge()
+    put, close, it = text_bridge()
     for c in ["a", "b", "c"]:
         put(c)
     close()

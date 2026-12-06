@@ -69,7 +69,9 @@ def build_samples(examples: list[dict], tokenizer: Any, max_len: int, template_k
             if m["role"] != "assistant":
                 continue
             full = tokenizer.apply_chat_template(msgs[: i + 1], tools=tools, tokenize=False, **kw)
-            prefix = tokenizer.apply_chat_template(msgs[:i], tools=tools, tokenize=False, add_generation_prompt=True, **kw)
+            prefix = tokenizer.apply_chat_template(
+                msgs[:i], tools=tools, tokenize=False, add_generation_prompt=True, **kw
+            )
             start = len(prefix) if full.startswith(prefix) else _common_prefix_len(full, prefix)
             enc = tokenizer(full, add_special_tokens=False, return_offsets_mapping=True)
             ids = list(enc["input_ids"])[:max_len]
@@ -298,16 +300,27 @@ def run(a: argparse.Namespace) -> int:
         model_class = type(model.get_base_model()).__name__
     except Exception:  # noqa: BLE001
         model_class = type(model).__name__
-    meta = {"backend": backend, "base_model": base, "model_class": model_class, "train_file": str(train_file), "examples": len(examples),
-            "samples": len(samples), "steps": len(losses), "losses": losses, "train_seconds": round(time.time() - t1, 1),
-            "hyperparameters": {k: v for k, v in bc.items() if k not in ("train_file", "eval_file")}}
+    meta = {
+        "backend": backend,
+        "base_model": base,
+        "model_class": model_class,
+        "train_file": str(train_file),
+        "examples": len(examples),
+        "samples": len(samples),
+        "steps": len(losses),
+        "losses": losses,
+        "train_seconds": round(time.time() - t1, 1),
+        "hyperparameters": {k: v for k, v in bc.items() if k not in ("train_file", "eval_file")},
+    }
     (adapter_dir / "training_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"adapter saved to {adapter_dir}  (train {meta['train_seconds']}s, final loss {losses[-1]:.4f})")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="finetune.train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="finetune.train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--backend", choices=["auto", "cuda", "cpu"], help="default: finetune.backend in config.yaml")
     ap.add_argument("--config", help="extra YAML file merged over the finetune: section")
     ap.add_argument("--base-model", help="Hugging Face repo id or local path (overrides config)")
@@ -317,7 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--max-seq-len", type=int, dest="max_seq_len")
     ap.add_argument("--learning-rate", type=float, dest="learning_rate")
-    ap.add_argument("--tokenize-only", action="store_true", help="load the tokenizer, build samples, print counts, stop")
+    ap.add_argument(
+        "--tokenize-only", action="store_true", help="load the tokenizer, build samples, print counts, stop"
+    )
     ap.add_argument("--skip-ram-check", action="store_true")
     return ap
 

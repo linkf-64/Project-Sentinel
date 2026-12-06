@@ -6,8 +6,17 @@ from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog, QLineEdit, QListWidgetItem, QMenu, QMessageBox,
-                               QToolButton, QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QInputDialog,
+    QLineEdit,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QToolButton,
+    QWidget,
+)
 
 from core.config import ROOT
 from gui.anim import flash_item, slide_geometry
@@ -122,7 +131,9 @@ class SessionsMixin:
             it.setData(Qt.UserRole, sid)
             it.setData(Qt.UserRole + 1, r["title"])
             it.setToolTip(plain_tip(f"{tip}\n{sub}"))
-            row = SessionRow(r["title"], grp if grp != prev else "", color, st.is_pinned(sid), running and sid == cur, tip)
+            row = SessionRow(
+                r["title"], grp if grp != prev else "", color, st.is_pinned(sid), running and sid == cur, tip
+            )
             prev = grp
             it.setSizeHint(QSize(0, row.row_height()))
             self.sessions.addItem(it)
@@ -291,7 +302,9 @@ class SessionsMixin:
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Delete chats" if many else "Delete chat")
         if many:
-            shown = "\n".join(f"- {t}" for t in title[:8]) + (f"\n... and {len(title) - 8} more" if len(title) > 8 else "")
+            shown = "\n".join(f"- {t}" for t in title[:8]) + (
+                f"\n... and {len(title) - 8} more" if len(title) > 8 else ""
+            )
             box.setText(f"Delete these {len(title)} chats?\n\n{shown}")
         else:
             box.setText(f"Delete the chat \"{title}\"?")

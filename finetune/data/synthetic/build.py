@@ -2,17 +2,19 @@
 
 Writes cybersec_synthetic_dataset.jsonl to the current directory.
 """
-import json, sys
+import json
+import sys
 from collections import Counter
 
+import examples_response  # noqa: F401  (fill EX in order)
 from records import EX
-import examples_testing, examples_response  # noqa: F401  (fill EX in order)
 from validation import check_constants, validate
 
 check_constants()
 errors = validate(EX)
 if errors:
-    print("\n".join(errors)); sys.exit(1)
+    print("\n".join(errors))
+    sys.exit(1)
 
 with open("cybersec_synthetic_dataset.jsonl", "w") as f:
     for e in EX:

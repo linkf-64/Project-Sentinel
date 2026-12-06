@@ -72,6 +72,11 @@ class PTTServer:
         self._thread = threading.Thread(target=self._serve, daemon=True, name="ptt-sock")
         self._thread.start()
 
+    @property
+    def started(self) -> bool:
+        """True after start() (the socket server thread exists)."""
+        return self._thread is not None
+
     def close(self) -> None:
         self._stopping = True
         if self._thread:
@@ -87,7 +92,7 @@ class PTTServer:
         while not self._stopping:
             try:
                 conn, _ = self._sock.accept()
-            except (TimeoutError, socket.timeout):
+            except TimeoutError:
                 continue
             except OSError:
                 break

@@ -26,12 +26,30 @@ from gui.dialogs import ConfirmDialog
 from gui.engine import EngineBusy, compact_args, create_engine
 from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
 from gui.models_panel import ModelsMixin
+from gui.popups import ModelPicker
 from gui.sessions_panel import SessionsMixin
 from gui.state import GuiState
-from gui.style import (ACCENT, BG, DANGER, FAINT, ICON_PATH, LLM_FAIL_MARK, MODE_HELP, MODE_LABELS, MUTED, NEUTRAL_THEME,
-                       ON_ACCENT, PTT_HINT, STATE_LABELS, SUGGESTIONS, SURFACE, TEXT, build_qss, load_brand_font,
-                       mode_label)
-from gui.popups import ModelPicker
+from gui.style import (
+    ACCENT,
+    BG,
+    DANGER,
+    FAINT,
+    ICON_PATH,
+    LLM_FAIL_MARK,
+    MODE_HELP,
+    MODE_LABELS,
+    MUTED,
+    NEUTRAL_THEME,
+    ON_ACCENT,
+    PTT_HINT,
+    STATE_LABELS,
+    SUGGESTIONS,
+    SURFACE,
+    TEXT,
+    build_qss,
+    load_brand_font,
+    mode_label,
+)
 from gui.theme import ModelSwitchOverlay, theme_for
 from gui.tools_panel import ToolsMixin
 from gui.widgets import icon
@@ -226,18 +244,25 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
         for robot in (self.brand_logo, self.welcome_logo):
             robot.set_state(face)
         if self._state == "idle":
-            label = "Warming up the model" if warm == "warming" else ("Starting Kali" if kali and self._kali == "starting"
-                                                                       else "Ready")
+            label = (
+                "Warming up the model"
+                if warm == "warming"
+                else ("Starting Kali" if kali and self._kali == "starting" else "Ready")
+            )
         elif self._state == "tool" and self._tool_name:
             label = f"Running {self._tool_name}"
         elif self._state == "listening" and self.engine.ptt_supported() and not self._ptt_used:
             label = "Listening (hold Mic to talk)"
         else:
             label = STATE_LABELS.get(self._state, self._state)
-        problem = "Ollama not reachable" if ollama_down else ("Kali not running" if kali and self._kali == "failed" else "")
+        problem = (
+            "Ollama not reachable" if ollama_down else ("Kali not running" if kali and self._kali == "failed" else "")
+        )
         self.status_top.setText(problem or label)
         self.status_top.setStyleSheet(f"color: {DANGER}" if problem else "")
-        health = ["Ollama not reachable" if ollama_down else ("Model warming up" if warm == "warming" else "Ollama running")]
+        health = [
+            "Ollama not reachable" if ollama_down else ("Model warming up" if warm == "warming" else "Ollama running")
+        ]
         if kali:
             health.append({"starting": "Kali starting", "ready": "Kali running",
                            "failed": "Kali not running"}.get(self._kali, "Kali not started"))
@@ -445,7 +470,7 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
         reply(dlg.answer)
 
     @property
-    def _confirm_dialog(self) -> "ConfirmDialog | None":
+    def _confirm_dialog(self) -> ConfirmDialog | None:
         return self._confirm_dialogs[-1][0] if self._confirm_dialogs else None
 
     def on_confirm_abort(self, reply, reason: str) -> None:

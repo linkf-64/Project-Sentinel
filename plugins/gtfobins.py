@@ -72,7 +72,8 @@ class Gtfobins(BaseTool):
                                   f"'{b}' has no '{fn}' function.", {"exit_code": 0, "available": sorted(funcs)})
             funcs = {fn: funcs[fn]}
         text = summarize(funcs)
-        head = f"{UNTRUSTED}\nGTFOBins entry for '{b}' (community-maintained public data; read it before you run anything):"
+        head = (f"{UNTRUSTED}\nGTFOBins entry for '{b}' "
+                "(community-maintained public data; read it before you run anything):")
         return ToolResult(True, cap(head + "\n\n" + text, 3000), f"GTFOBins: {len(funcs)} function(s) for '{b}'.",
                           {"exit_code": 0, "functions": sorted(funcs)})
 

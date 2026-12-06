@@ -12,10 +12,17 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-import main
+import agent.session as session_mod
 from agent.effort import classify, turn_profile
-from agent.loop import (ACT_NUDGE, MAX_STEPS_MSG, NO_ANSWER_MSG, NUDGE, SUMMARY_TAG, TOOL_BUDGET_NOTE, Agent,
-                        _cancellable, is_context_overflow)
+from agent.loop import (
+    ACT_NUDGE,
+    NO_ANSWER_MSG,
+    NUDGE,
+    SUMMARY_TAG,
+    TOOL_BUDGET_NOTE,
+    Agent,
+    is_context_overflow,
+)
 from core.interfaces import ToolResult
 from llm.client import OpenAICompatLLM, ThinkStripper, parse_text_tool_calls
 from memory.history import History
@@ -153,7 +160,9 @@ def test_multi_turn_with_tools_history_valid():
 
 
 def test_tool_error_result_is_reported():
-    a, _, _ = mk([[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=False, output="boom", summary="")))
+    a, _, _ = mk(
+        [[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=False, output="boom", summary=""))
+    )
     a.run("go", lambda s: None)
     t = [m for m in a.messages if m["role"] == "tool"][0]["content"]
     assert t.startswith("ok: False") and "boom" in t
@@ -161,7 +170,9 @@ def test_tool_error_result_is_reported():
 
 def test_huge_tool_output_is_truncated_and_fast():
     big = "A" * 1_000_000
-    a, _, _ = mk([[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=True, output=big, summary="")))
+    a, _, _ = mk(
+        [[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=True, output=big, summary=""))
+    )
     t0 = time.time()
     a.run("go", lambda s: None)
     assert time.time() - t0 < 5
@@ -172,7 +183,9 @@ def test_huge_tool_output_is_truncated_and_fast():
 def test_tool_returns_non_utf8_text_round_trips_through_history():
     """Output decoded from non-UTF-8 bytes with errors='replace' is fine in the DB."""
     out = b"\xff\xfe binary \x00 data".decode("utf-8", errors="replace")
-    a, _, _ = mk([[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=True, output=out, summary="")))
+    a, _, _ = mk(
+        [[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=True, output=out, summary=""))
+    )
     a.run("go", lambda s: None)
     h = History(":memory:")
     sid = h.new_session()
@@ -183,7 +196,10 @@ def test_tool_returns_non_utf8_text_round_trips_through_history():
 
 def test_tool_returns_bytes_output():
     """A tool that returns bytes in ToolResult.output must not poison the history with b'..' reprs."""
-    a, _, _ = mk([[call()], [{"content": "ok"}]], tool=EchoTool(lambda **k: ToolResult(ok=True, output=b"\xff\x00abc", summary="")))
+    a, _, _ = mk(
+        [[call()], [{"content": "ok"}]],
+        tool=EchoTool(lambda **k: ToolResult(ok=True, output=b"\xff\x00abc", summary="")),
+    )
     a.run("go", lambda s: None)
     t = [m for m in a.messages if m["role"] == "tool"][0]["content"]
     assert isinstance(t, str)
@@ -277,7 +293,10 @@ def test_compact_after_many_turns_keeps_validity_and_summary():
         a.run(f"question {i}", lambda s: None)
     llm.script = [[{"content": "SUMMARY facts 10.0.0.5"}]]
     assert a.compact(max_chars=1000, keep_turns=2)
-    assert a.messages[0]["content"].startswith(SUMMARY_TAG) and a.messages[1] == {"role": "assistant", "content": "Noted."}
+    assert a.messages[0]["content"].startswith(SUMMARY_TAG) and a.messages[1] == {
+        "role": "assistant",
+        "content": "Noted.",
+    }
     assert_valid_history(a.messages)
     users = [m for m in a.messages if m["role"] == "user"]
     assert len(users) == 1 + 2
@@ -487,7 +506,7 @@ def test_shrink_mid_turn_adjusts_turn_start_and_keeps_note_on_question():
     a._turn_start = len(a.messages)
     a.messages.append({"role": "user", "content": "current"})
     a.shrink()
-    p = a._payload()
+    p = a.request_messages()
     assert any(m["content"].startswith("current") and "(NOTE)" in m["content"] for m in p)
     assert a.messages[a._turn_start]["content"] == "current"
 
@@ -520,8 +539,20 @@ def test_set_tools_during_turn_removed_tool_reports_unknown_not_crash():
         return ToolResult(ok=True, output="x", summary="")
 
     tool = EchoTool(fn)
-    a, _, _ = mk([[{"tool_calls": [{"id": "a", "name": "echo", "arguments": {"text": "1"}},
-                                   {"id": "b", "name": "echo", "arguments": {"text": "2"}}]}], [{"content": "ok"}]], tool=tool)
+    a, _, _ = mk(
+        [
+            [
+                {
+                    "tool_calls": [
+                        {"id": "a", "name": "echo", "arguments": {"text": "1"}},
+                        {"id": "b", "name": "echo", "arguments": {"text": "2"}},
+                    ]
+                }
+            ],
+            [{"content": "ok"}],
+        ],
+        tool=tool,
+    )
     holder["a"] = a
     a.run("go", lambda s: None)
     assert_valid_history(a.messages)
@@ -530,10 +561,12 @@ def test_set_tools_during_turn_removed_tool_reports_unknown_not_crash():
 
 def test_set_tools_keeps_gui_switched_off():
     a, _, _ = mk([])
-    a._gui_all_tools = ({"echo": a.tools["echo"]}, [EchoTool.schema])
-    a.tools.pop("echo")
+    a.set_disabled({"echo"})
     a.set_tools([EchoTool()])
-    assert "echo" not in a.tools
+    assert "echo" not in a.tools and "echo" in a.all_tools
+    assert all(sc["function"]["name"] != "echo" for sc in a.schemas)
+    a.set_disabled(set())
+    assert "echo" in a.tools
 
 
 def test_cancellable_does_not_leak_threads_over_200_turns():
@@ -865,8 +898,10 @@ def test_tool_call_without_name_is_dropped_and_without_id_gets_one():
 
 
 def test_tool_call_native_plus_text_json_native_wins():
-    llm, _ = llm_with([_chunk('{"tool":"echo","arguments":{"text":"t"}}'), _chunk(tcs=[_tc(0, "n", "echo", '{"text":"n"}')])],
-                      mode="json_fallback")
+    llm, _ = llm_with(
+        [_chunk('{"tool":"echo","arguments":{"text":"t"}}'), _chunk(tcs=[_tc(0, "n", "echo", '{"text":"n"}')])],
+        mode="json_fallback",
+    )
     _, calls = collect(llm.chat([], TOOLS))
     assert [c["id"] for c in calls] == ["n"]
 
@@ -888,11 +923,11 @@ def sess_factory(tmp_path, monkeypatch):
         c["agent"]["effort_level"] = "medium"
         c["memory"]["history_db"] = str(db or tmp_path / "h.sqlite3")
         llm = FakeLLM(script)
-        monkeypatch.setattr(main, "OpenAICompatLLM", lambda cfg: llm)
+        monkeypatch.setattr(session_mod, "OpenAICompatLLM", lambda cfg: llm)
         t = tool or EchoTool()
-        monkeypatch.setattr(main.Session, "_build_tools", lambda self: [t])
+        monkeypatch.setattr(session_mod.Session, "_build_tools", lambda self: [t])
         h = History(cfg=c)
-        return main.Session(c, SimpleConfirm(), h, session_id), llm, h
+        return session_mod.Session(c, SimpleConfirm(), h, session_id), llm, h
 
     return make
 
@@ -987,7 +1022,9 @@ def test_session_stop_during_turn_then_next_turn_clears_cancel(sess_factory):
 
 def test_session_shrink_midturn_persists_only_current_turn(sess_factory):
     err = RuntimeError("exceeds the available context size")
-    s, llm, h = sess_factory([[{"content": "x" * 3000}], [{"content": "y" * 3000}], err, [{"content": "SUM"}], [{"content": "final"}]])
+    s, llm, h = sess_factory(
+        [[{"content": "x" * 3000}], [{"content": "y" * 3000}], err, [{"content": "SUM"}], [{"content": "final"}]]
+    )
     s.turn("q1", lambda c: None)
     s.turn("q2", lambda c: None)
     n = len(h.load(s.sid))
@@ -1036,8 +1073,25 @@ def test_history_search_special_characters():
     h = History(":memory:")
     sid = h.new_session()
     h.append(sid, {"role": "user", "content": "find the NEAR admin AND root -flag"})
-    for q in ['"', "*", "NEAR", "AND", "-", "a AND", '"unterminated', "NEAR/2", "()", "", "   ", "'; DROP TABLE messages;--",
-              "col:val", "^x", "\x00", "ünï", "😀"]:
+    for q in [
+        '"',
+        "*",
+        "NEAR",
+        "AND",
+        "-",
+        "a AND",
+        '"unterminated',
+        "NEAR/2",
+        "()",
+        "",
+        "   ",
+        "'; DROP TABLE messages;--",
+        "col:val",
+        "^x",
+        "\x00",
+        "ünï",
+        "😀",
+    ]:
         h.search(q)
     assert h.search("admin AND")  # quoted terms, matches
     assert h.search("flag")

@@ -5,9 +5,9 @@ import json
 import re
 import shlex
 
+from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
 from .cmdscan import ambiguous_ip
 from .scope import extract_host
-from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
 
 _URLCHARS = re.compile(r"^[A-Za-z0-9_.:/\-?=&%~@+,#\[\]]+$")
 
@@ -67,7 +67,9 @@ def render_whatweb(res: list[dict]) -> str:
 
 class Whatweb(BaseTool):
     name, risk = "whatweb", "network_active"
-    schema = schema("whatweb", "Fingerprint web technologies of a URL/host.", {"target": {"type": "string"}}, ["target"])
+    schema = schema(
+        "whatweb", "Fingerprint web technologies of a URL/host.", {"target": {"type": "string"}}, ["target"]
+    )
 
     def plan(self, kw):
         u = _url(kw)
@@ -183,8 +185,8 @@ class Nikto(BaseTool):
         u = _url(kw)
         try:
             mt = max(10, min(int(kw.get("max_seconds") or 120), 1800))
-        except (TypeError, ValueError):
-            raise ToolError("invalid max_seconds")
+        except (TypeError, ValueError) as e:
+            raise ToolError("invalid max_seconds") from e
         # nikto will not write into an existing (mktemp) file, so use a fresh path; stdin closed so it never prompts
         cmd = (f'f=/tmp/nikto-$$-$RANDOM.json; nikto -h {shlex.quote(u)} -nointeractive -ask no -maxtime {mt}s '
                f'-Format json -o "$f" </dev/null >"$f.out" 2>"$f.err"; rc=$?; cat "$f" 2>/dev/null; '

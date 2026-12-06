@@ -55,7 +55,9 @@ def logo_svg(accent: str, px: int = 256, card: bool = False, pose: dict | None =
     """Return the logo as SVG text, rendered at `px` x `px`. `card` adds the dark rounded app-icon card.
     `pose` (from robot_pose) animates eyes, grille, antenna, chip and glow; None gives the still logo."""
     if pose is None:
-        grille = "".join(f'<rect x="{96 + i * 14}" y="164" width="8" height="22" rx="3" fill="#14171c"/>' for i in range(5))
+        grille = "".join(
+            f'<rect x="{96 + i * 14}" y="164" width="8" height="22" rx="3" fill="#14171c"/>' for i in range(5)
+        )
         chip = "".join(f'<rect x="{117 + i * 9}" y="72" width="4" height="4" fill="{accent}"/>' for i in range(3))
         eyes = f"""<rect x="80" y="108" width="36" height="20" rx="4" fill="{accent}"/>
   <rect x="140" y="108" width="36" height="20" rx="4" fill="{accent}"/>

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import main
+import agent.session as session_mod
 from agent.prompts import MODES, load_system_prompt, select_tools
 from core.config import load_config
 from memory.history import History
@@ -47,14 +47,23 @@ def test_unknown_mode_falls_back_to_default_prompt(cfg):
 
 
 def test_session_tool_sets_per_mode(cfg, monkeypatch):
-    monkeypatch.setattr(main, "OpenAICompatLLM", lambda cfg: None)
+    monkeypatch.setattr(session_mod, "OpenAICompatLLM", lambda cfg: None)
     names = {}
     for m in MODES:
-        s = main.Session(with_mode(cfg, m), SimpleNamespace(confirm=lambda p: False), History(cfg=cfg), None)
+        s = session_mod.Session(with_mode(cfg, m), SimpleNamespace(confirm=lambda p: False), History(cfg=cfg), None)
         tools = s.agent.tools.values() if isinstance(s.agent.tools, dict) else s.agent.tools
         names[m] = {t.name for t in tools if not getattr(t, "plugin", False)}  # built-in tools only
     assert not (names["regular"] & NETWORK_TOOLS)
-    assert names["regular"] == {"host_shell", "read_file", "write_file", "edit_file", "list_dir", "search_notes", "reload_tools",
-                                "web_search", "fetch_page"}
+    assert names["regular"] == {
+        "host_shell",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "search_notes",
+        "reload_tools",
+        "web_search",
+        "fetch_page",
+    }
     assert {"web_search", "fetch_page"} <= names["kali"]
     assert NETWORK_TOOLS <= names["kali"]

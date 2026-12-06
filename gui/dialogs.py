@@ -6,8 +6,20 @@ from html import escape
 from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextBrowser,
+    QVBoxLayout,
+)
 
 from gui.style import ACCENT, DANGER, FAINT, MUTED, TEXT
 from gui.widgets import vbox
@@ -60,7 +72,7 @@ class ConfirmDialog(QDialog):
 
 
 class NotesDialog(QDialog):
-    def __init__(self, win: "MainWindow") -> None:
+    def __init__(self, win: MainWindow) -> None:
         super().__init__(win)
         self.win = win
         self.setWindowTitle("Search notes")
@@ -131,7 +143,7 @@ class NotesDialog(QDialog):
 class ActivityDialog(QDialog):
     COLS = ("Time", "Tool", "Target / args", "Status")
 
-    def __init__(self, win: "MainWindow") -> None:
+    def __init__(self, win: MainWindow) -> None:
         super().__init__(win)
         self.win = win
         self.rows: list[dict] = []
@@ -180,7 +192,9 @@ class ActivityDialog(QDialog):
 
     def apply(self) -> None:
         q = self.filter.text().strip().lower()
-        shown = [r for r in self.rows if not q or q in " ".join((r["tool"], r["target"], r["status"], r["time"])).lower()]
+        shown = [
+            r for r in self.rows if not q or q in " ".join((r["tool"], r["target"], r["status"], r["time"])).lower()
+        ]
         self.shown = shown[::-1]  # newest first
         self.table.setRowCount(len(self.shown))
         for i, r in enumerate(self.shown):
@@ -206,7 +220,7 @@ class ActivityDialog(QDialog):
 
 
 class ScopeDialog(QDialog):
-    def __init__(self, win: "MainWindow") -> None:
+    def __init__(self, win: MainWindow) -> None:
         super().__init__(win)
         self.win = win
         self.setWindowTitle("Scope")

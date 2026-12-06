@@ -198,7 +198,11 @@ def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str
             spans.append(m.span())
     if not calls:
         for obj, start, end in _json_objects(text):
-            c = _coerce_call(obj, known, need_args=True) if isinstance(obj, dict) and ("tool" in obj or "name" in obj) else None
+            c = (
+                _coerce_call(obj, known, need_args=True)
+                if isinstance(obj, dict) and ("tool" in obj or "name" in obj)
+                else None
+            )
             if c:
                 calls.append(c)
                 spans.append((start, end))
@@ -335,6 +339,11 @@ class OpenAICompatLLM:
     def set_turn(self, profile: dict[str, Any] | None) -> None:
         """Per-question overrides (auto effort): think (bool), max_tokens, max_think_chars."""
         self._turn = dict(profile or {})
+
+    @property
+    def turn(self) -> dict[str, Any]:
+        """The current per-question overrides (a copy)."""
+        return dict(self._turn)
 
     def _lead_window(self) -> int:
         """Lead buffer for ThinkStripper: configured, or LEAD_WINDOW when thinking was asked for."""

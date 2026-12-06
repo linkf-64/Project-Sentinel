@@ -53,8 +53,17 @@ def test_exploit_name_rules():
     assert not is_exploit("gcc exploit.c -o exploit") and is_exploit("./exploit 1.2.3.4")
 
 
-@pytest.mark.parametrize("cmd", [["taskset", "1", "bash"], ["flock", "/l", "nmap", "x"], ["find", ".", "-exec", "id", ";"],
-                                 ["ssh", "h", "id"], ["git", "-c", "x=y", "log"], ["tar", "cf", "x", "y"]])
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["taskset", "1", "bash"],
+        ["flock", "/l", "nmap", "x"],
+        ["find", ".", "-exec", "id", ";"],
+        ["ssh", "h", "id"],
+        ["git", "-c", "x=y", "log"],
+        ["tar", "cf", "x", "y"],
+    ],
+)
 def test_plugin_allowlist_rejects(cmd):
     with pytest.raises(ValueError):
         validate_spec({"name": "t_x", "description": "d", "command": cmd, "params": {}}, "t")

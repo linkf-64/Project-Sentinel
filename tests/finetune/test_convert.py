@@ -1,5 +1,4 @@
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -29,24 +28,38 @@ def test_front_matter_skipped():
 
 
 def test_extract_commands_prompts_and_comments():
-    assert convert.extract_commands("# scan it\nnmap -F 10.0.0.1\n\nls") == [("scan it", "nmap -F 10.0.0.1"), ("", "ls")]
+    assert convert.extract_commands("# scan it\nnmap -F 10.0.0.1\n\nls") == [
+        ("scan it", "nmap -F 10.0.0.1"),
+        ("", "ls"),
+    ]
     assert convert.extract_commands("$ whatweb http://a\nWhatWeb report\n$ nmap \\\n  -F 10.0.0.1") == [
         ("", "whatweb http://a"), ("", "nmap -F 10.0.0.1")]
 
 
-@pytest.mark.parametrize("cmd,name,args", [
-    ("nmap -sV -p 80,443 172.30.0.11", "nmap_scan", {"target": "172.30.0.11", "ports": "80,443", "profile": "service"}),
-    ("nmap -F 172.30.0.11", "nmap_scan", {"target": "172.30.0.11"}),
-    ("nmap -p- -sV -T4 172.30.0.11", "nmap_scan", {"target": "172.30.0.11", "profile": "full_tcp"}),
-    ("sudo nmap -sU 172.30.0.12", "nmap_scan", {"target": "172.30.0.12", "profile": "udp_top"}),
-    ("whatweb http://172.30.0.11", "whatweb", {"target": "http://172.30.0.11"}),
-    ("nikto -h http://172.30.0.11", "nikto", {"target": "http://172.30.0.11"}),
-    ("searchsploit vsftpd 2.3.4", "searchsploit", {"query": "vsftpd 2.3.4"}),
-    ("ffuf -u http://x/FUZZ -w /w.txt -mc 200", "ffuf", {"target": "http://x", "wordlist": "/w.txt", "match_codes": "200"}),
-    ("nmap -sC -A 10.0.0.1", "kali_shell", {"command": "nmap -sC -A 10.0.0.1"}),
-    ("nmap -sV 10.0.0.1 | grep open", "kali_shell", {"command": "nmap -sV 10.0.0.1 | grep open"}),
-    ("hydra -l a -P w ssh://10.0.0.1", "kali_shell", {"command": "hydra -l a -P w ssh://10.0.0.1"}),
-])
+@pytest.mark.parametrize(
+    "cmd,name,args",
+    [
+        (
+            "nmap -sV -p 80,443 172.30.0.11",
+            "nmap_scan",
+            {"target": "172.30.0.11", "ports": "80,443", "profile": "service"},
+        ),
+        ("nmap -F 172.30.0.11", "nmap_scan", {"target": "172.30.0.11"}),
+        ("nmap -p- -sV -T4 172.30.0.11", "nmap_scan", {"target": "172.30.0.11", "profile": "full_tcp"}),
+        ("sudo nmap -sU 172.30.0.12", "nmap_scan", {"target": "172.30.0.12", "profile": "udp_top"}),
+        ("whatweb http://172.30.0.11", "whatweb", {"target": "http://172.30.0.11"}),
+        ("nikto -h http://172.30.0.11", "nikto", {"target": "http://172.30.0.11"}),
+        ("searchsploit vsftpd 2.3.4", "searchsploit", {"query": "vsftpd 2.3.4"}),
+        (
+            "ffuf -u http://x/FUZZ -w /w.txt -mc 200",
+            "ffuf",
+            {"target": "http://x", "wordlist": "/w.txt", "match_codes": "200"},
+        ),
+        ("nmap -sC -A 10.0.0.1", "kali_shell", {"command": "nmap -sC -A 10.0.0.1"}),
+        ("nmap -sV 10.0.0.1 | grep open", "kali_shell", {"command": "nmap -sV 10.0.0.1 | grep open"}),
+        ("hydra -l a -P w ssh://10.0.0.1", "kali_shell", {"command": "hydra -l a -P w ssh://10.0.0.1"}),
+    ],
+)
 def test_map_command(ccfg, cmd, name, args):
     assert convert.map_command(cmd, ccfg) == (name, args)
 
@@ -97,7 +110,9 @@ def test_conversion_is_deterministic(ccfg, tmp_path):
     outs = []
     for i in range(2):
         out = tmp_path / f"o{i}"
-        rc = convert.main(["convert", "--input", str(FIX), "--output", str(out / "t.jsonl"), "--eval-output", str(out / "e.jsonl")])
+        rc = convert.main(
+            ["convert", "--input", str(FIX), "--output", str(out / "t.jsonl"), "--eval-output", str(out / "e.jsonl")]
+        )
         assert rc == 0
         outs.append(((out / "t.jsonl").read_bytes(), (out / "e.jsonl").read_bytes()))
     assert outs[0] == outs[1]

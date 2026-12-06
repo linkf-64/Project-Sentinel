@@ -217,12 +217,13 @@ class PiperTTS(_BaseTTS):
         super().__init__(cfg, sink)
         t = self.tts_cfg
         if voice is None:
-            from piper import PiperVoice
+            from piper_tts import PiperVoice
+
             from core.config import resolve
             name = t.get("piper_voice", "en_US-lessac-medium")
             path = Path(resolve(t.get("voice_dir") or t.get("piper_dir") or "models/piper")) / f"{name}.onnx"
             voice = PiperVoice.load(path)
-        from piper import SynthesisConfig
+        from piper_tts import SynthesisConfig
         self.voice = voice
         # speed 1.0 = normal; length_scale is the inverse of speed
         self.syn_config = SynthesisConfig(length_scale=1.0 / max(self.speed, 0.1))
@@ -244,6 +245,7 @@ class KokoroTTS(_BaseTTS):
         super().__init__(cfg, sink)
         t = self.tts_cfg
         from kokoro_onnx import Kokoro
+
         from core.config import resolve
         d = Path(resolve(t.get("kokoro_dir", "models/kokoro")))
         self.model = Kokoro(str(d / "kokoro-v1.0.onnx"), str(d / "voices-v1.0.bin"))

@@ -192,21 +192,88 @@ _LONG_VALUE_FLAGS = {"--script", "--script-args", "--top-ports", "--max-rate", "
 # extra value-taking flags per program (their value is a user name, format, module...: never a host)
 _CME = {"-u", "-p", "-d", "-H", "-M", "-o", "-x", "-X", "-t", "--port", "--smb-port", "--threads", "--timeout"}
 PROG_VALUE_FLAGS: dict[str, set[str]] = {
-    "crackmapexec": _CME, "evil-winrm": {"-u", "-p", "-H", "-s", "-e", "-P", "-c"},
-    "medusa": {"-u", "-U", "-P", "-M", "-n", "-t", "-m", "-O", "-e"}, "hydra": {"-l", "-L", "-p", "-P", "-s", "-t", "-m", "-e"},
-    "wpscan": {"--enumerate", "-e", "--passwords", "--usernames", "--api-token", "--wordlist", "--plugins-detection",
-               "--detection-mode", "--format", "-f", "--max-threads", "-t", "--throttle"},
-    "ffuf": {"-of", "-o", "-w", "-mc", "-fc", "-ms", "-fs", "-ml", "-fl", "-mw", "-fw", "-mr", "-fr", "-t", "-p",
-             "-rate", "-e", "-X", "-d", "-b", "-H", "-timeout", "-maxtime", "-recursion-depth"},
-    "mysql": {"-u", "-P", "-D", "-e", "-S"}, "mariadb": {"-u", "-P", "-D", "-e", "-S"},
-    "psql": {"-U", "-d", "-p", "-c", "-f"}, "redis-cli": {"-p", "-a", "-n", "-c"},
-    "mongosh": {"-u", "-p", "--port", "--authenticationDatabase", "--eval"}, "mongo": {"-u", "-p", "--port"},
-    "impacket": {"-hashes", "-aesKey", "-dc-ip", "-target-ip", "-dc-host", "-port", "-codec", "-outputfile", "-select",
-                 "-request-user", "-users-file", "-usersfile", "-format", "-save", "-name", "-spn", "-impersonate",
-                 "-domain", "-computer-name", "-computer-pass", "-service-name", "-session-id", "-file"},
-    "ldapdomaindump": {"-u", "-p", "-o", "-r", "-n"}, "kerbrute": {"-d", "--dc", "-t", "-o", "-v"},
+    "crackmapexec": _CME,
+    "evil-winrm": {"-u", "-p", "-H", "-s", "-e", "-P", "-c"},
+    "medusa": {"-u", "-U", "-P", "-M", "-n", "-t", "-m", "-O", "-e"},
+    "hydra": {"-l", "-L", "-p", "-P", "-s", "-t", "-m", "-e"},
+    "wpscan": {
+        "--enumerate",
+        "-e",
+        "--passwords",
+        "--usernames",
+        "--api-token",
+        "--wordlist",
+        "--plugins-detection",
+        "--detection-mode",
+        "--format",
+        "-f",
+        "--max-threads",
+        "-t",
+        "--throttle",
+    },
+    "ffuf": {
+        "-of",
+        "-o",
+        "-w",
+        "-mc",
+        "-fc",
+        "-ms",
+        "-fs",
+        "-ml",
+        "-fl",
+        "-mw",
+        "-fw",
+        "-mr",
+        "-fr",
+        "-t",
+        "-p",
+        "-rate",
+        "-e",
+        "-X",
+        "-d",
+        "-b",
+        "-H",
+        "-timeout",
+        "-maxtime",
+        "-recursion-depth",
+    },
+    "mysql": {"-u", "-P", "-D", "-e", "-S"},
+    "mariadb": {"-u", "-P", "-D", "-e", "-S"},
+    "psql": {"-U", "-d", "-p", "-c", "-f"},
+    "redis-cli": {"-p", "-a", "-n", "-c"},
+    "mongosh": {"-u", "-p", "--port", "--authenticationDatabase", "--eval"},
+    "mongo": {"-u", "-p", "--port"},
+    "impacket": {
+        "-hashes",
+        "-aesKey",
+        "-dc-ip",
+        "-target-ip",
+        "-dc-host",
+        "-port",
+        "-codec",
+        "-outputfile",
+        "-select",
+        "-request-user",
+        "-users-file",
+        "-usersfile",
+        "-format",
+        "-save",
+        "-name",
+        "-spn",
+        "-impersonate",
+        "-domain",
+        "-computer-name",
+        "-computer-pass",
+        "-service-name",
+        "-session-id",
+        "-file",
+    },
+    "ldapdomaindump": {"-u", "-p", "-o", "-r", "-n"},
+    "kerbrute": {"-d", "--dc", "-t", "-o", "-v"},
     "bloodhound-python": {"-d", "-dc", "-ns", "-gc", "-u", "-p", "-c", "-w", "--dns-timeout", "-k"},
-    "xfreerdp": {"-u"}, "smbget": {"-U", "-w", "-o", "-D"}, "responder": {"-I", "-i", "-e"},
+    "xfreerdp": {"-u"},
+    "smbget": {"-U", "-w", "-o", "-D"},
+    "responder": {"-I", "-i", "-e"},
     "msfconsole": {"-x", "-r", "-p", "-m", "-o", "-O", "-l"},
 }
 PROG_VALUE_FLAGS["netexec"] = PROG_VALUE_FLAGS["nxc"] = PROG_VALUE_FLAGS["crackmapexec"]
@@ -330,7 +397,7 @@ def classify_word(tok: str, strong_only: bool = False) -> tuple[list[str], bool]
     return [], False
 
 
-# ---------------------------------------------------------------- nmap octet specs (172.30.0.2,1  172.30.0-1.5  172.30.0.*)
+# ------------------------------------------------ nmap octet specs (172.30.0.2,1  172.30.0-1.5  172.30.0.*)
 _OCT = r"(?:\*|\d{1,3}(?:-\d{1,3})?(?:,\d{1,3}(?:-\d{1,3})?)*)"
 _SPEC = re.compile(rf"^{_OCT}\.{_OCT}\.{_OCT}\.{_OCT}$")
 EXPAND_CAP = 4096
@@ -379,7 +446,7 @@ class NetInfo:
     ignored: list[str] = field(default_factory=list)          # flag values that are data (headers, bodies, --exclude)
     exclusions: dict = field(default_factory=dict)             # target -> set of --exclude specs that apply to it
 
-    def merge(self, r: "NetInfo") -> None:
+    def merge(self, r: NetInfo) -> None:
         self.net_used |= r.net_used
         self.unchecked |= r.unchecked
         self.dynamic |= r.dynamic
@@ -419,7 +486,7 @@ def _expand_vars(args: list[str], env: dict) -> list[str]:
             continue
         variants = [a]
         for n in sorted(set(names)):
-            pat = re.compile(r"\$(?:\{%s\}|%s\b)" % (n, n))
+            pat = re.compile(rf"\$(?:\{{{n}\}}|{n}\b)")
             variants = [pat.sub(lambda _m, val=val: val, v) for v in variants for val in sorted(env[n])][:16]
         out += variants
     return out
@@ -475,7 +542,7 @@ def _socat(args: list[str], info: NetInfo) -> list[str]:
             found += t
             if bare or not t and h.startswith("$"):
                 info.unchecked = True
-            elif not t and not (h.lstrip("[").rstrip("]") in _LOOPBACK):
+            elif not t and h.lstrip("[").rstrip("]") not in _LOOPBACK:
                 info.unchecked = True
     return found
 
@@ -507,7 +574,7 @@ def _scan_net_segment(prog: str, args: list[str], plain: Callable[..., list[str]
             longf = a.startswith("--")
             name, eq, val = a.partition("=") if longf else (a, "", "")
 
-            def nxt() -> str:
+            def nxt(eq: str = eq, val: str = val) -> str:  # called in this loop pass only
                 nonlocal k
                 if eq:
                     return val
@@ -551,7 +618,13 @@ def _scan_net_segment(prog: str, args: list[str], plain: Callable[..., list[str]
             if b in _HOSTFLAG_PROGS and not longf and len(a) > 2 and a[1] in "hH":
                 found += classify_word(a[2:], True)[0]
                 continue
-            if longf and name.startswith("--host") and not eq and len(name) > 6 and name not in ("--hosts-file", "--hostname"):
+            if (
+                longf
+                and name.startswith("--host")
+                and not eq
+                and len(name) > 6
+                and name not in ("--hosts-file", "--hostname")
+            ):
                 found += classify_word(name[6:], True)[0]
                 continue
             if longf and eq:
@@ -724,8 +797,9 @@ def _seg_destructive(prog: str, args: list[str]) -> bool:
         return True
     if b in _LAST_ARG_SYS and args and SYS_PATH.match(args[-1]):
         return True
-    if b == "sed" and any(a.startswith("--in-place") or (re.fullmatch(r"-[A-Za-z]*i[^ ]*", a) and not a.startswith("--"))
-                          for a in args):
+    if b == "sed" and any(
+        a.startswith("--in-place") or (re.fullmatch(r"-[A-Za-z]*i[^ ]*", a) and not a.startswith("--")) for a in args
+    ):
         return any(SYS_PATH.match(a) or a.startswith("/etc") for a in args if not a.startswith("-"))
     if b in ("perl", "ruby") and any(re.fullmatch(r"-[A-Za-z]*i\S*", a) for a in args if not a.startswith("--")):
         if any(SYS_PATH.match(a) for a in args if not a.startswith("-")):

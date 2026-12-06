@@ -102,7 +102,9 @@ def to_example(ex: dict, source: str) -> dict:
     meta = ex.get("metadata") or {}
     msgs = [{"role": m["role"], "content": m.get("content") or ""} for m in ex["messages"]
             if m.get("role") in ("system", "user", "assistant")]
-    url = meta.get("lab_url") or (f"https://hackerone.com/reports/{meta['id']}" if source == "h1" and meta.get("id") else None)
+    url = meta.get("lab_url") or (
+        f"https://hackerone.com/reports/{meta['id']}" if source == "h1" and meta.get("id") else None
+    )
     return {"messages": msgs, "_source": f"OffsecCyber/{source}", "_source_url": url or DATASET_URL,
             "_license": LICENSE, "_filter": "finetune.filter_public"}
 
@@ -150,7 +152,9 @@ def run(a: argparse.Namespace) -> int:
 
     # deterministic cap for h1: sort by a stable hash, keep the first N
     h1 = sorted(kept["h1"], key=lambda e: hashlib.sha256(json.dumps(e["messages"]).encode()).hexdigest())[: a.h1_max]
-    rows = [to_example(e, "portswigger_labs_sft") for e in kept["portswigger_labs_sft"]] + [to_example(e, "h1") for e in h1]
+    rows = [to_example(e, "portswigger_labs_sft") for e in kept["portswigger_labs_sft"]] + [
+        to_example(e, "h1") for e in h1
+    ]
 
     rep = Report()
     for i, ex in enumerate(rows, 1):

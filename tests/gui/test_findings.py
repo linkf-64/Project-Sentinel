@@ -1,7 +1,13 @@
 """Qt-free parts of the cleaner UI: findings from tool output, activity-log lookup, scope, robot poses."""
 import json
 
-from gui.findings import load_scope, parse_findings, read_audit_record, scope_kind, targets_from_args
+from gui.findings import (
+    load_scope,
+    parse_findings,
+    read_audit_record,
+    scope_kind,
+    targets_from_args,
+)
 from gui.logo import STATES, logo_svg, robot_pose
 
 NMAP = """Starting Nmap 7.95
@@ -119,16 +125,16 @@ def test_gui_state_in_memory_and_broken_file(tmp_path):
 
 
 def test_gui_state_for_in_memory_history_writes_nothing():
-    import sqlite3
     from gui.state import GuiState
+    from memory.history import History
 
-    class H:
-        _db = sqlite3.connect(":memory:")
-    assert GuiState.for_history(H()).path is None
+    assert History(":memory:").path is None
+    assert GuiState.for_history(History(":memory:")).path is None
 
 
 def test_date_group():
     from datetime import date, datetime, timedelta
+
     from gui.state import date_group
     today = date(2026, 12, 1)
     ts = lambda d: datetime.combine(today - timedelta(days=d), datetime.min.time()).timestamp() + 3600

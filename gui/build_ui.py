@@ -3,9 +3,24 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QMenu, QPushButton, QSizePolicy, QStackedWidget, QToolBar, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from agent.effort import LABELS as EFFORT_LABELS
 from gui.anim import HoverLift, Pulse
@@ -136,7 +151,6 @@ class BuildMixin:
         self.model_box.setMinimumWidth(150)
         self.model_box.setToolTip("Model. Each model has its own colour.")
         cl0.addWidget(self.model_box)
-        from agent.effort import LABELS as EFFORT_LABELS
         self.effort_box = QComboBox()
         self.effort_box.setObjectName("pill")
         for key, text in EFFORT_LABELS.items():
@@ -421,10 +435,18 @@ class BuildMixin:
         self._debounce.timeout.connect(lambda: self.refresh_sessions(animate=True))
         self.sessions.itemClicked.connect(self.open_item)
         self.sessions.customContextMenuRequested.connect(self.session_menu)
-        QShortcut(QKeySequence(Qt.Key_Delete), self.sessions, activated=lambda: self.delete_items(self.selected_items()),
-                  context=Qt.WidgetShortcut)
-        QShortcut(QKeySequence(Qt.Key_F2), self.sessions, activated=lambda: self.rename_item(self.sessions.currentItem()),
-                  context=Qt.WidgetShortcut)
+        QShortcut(
+            QKeySequence(Qt.Key_Delete),
+            self.sessions,
+            activated=lambda: self.delete_items(self.selected_items()),
+            context=Qt.WidgetShortcut,
+        )
+        QShortcut(
+            QKeySequence(Qt.Key_F2),
+            self.sessions,
+            activated=lambda: self.rename_item(self.sessions.currentItem()),
+            context=Qt.WidgetShortcut,
+        )
         self.model_box.activated.connect(self.change_model)
         self.effort_box.activated.connect(self.change_effort)
         self.mode_box.activated.connect(self.change_mode)

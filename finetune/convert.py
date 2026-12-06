@@ -86,7 +86,12 @@ def parse_markdown(text: str, default_title: str = "") -> list[Section]:
         if fence:
             marker, lang, lines = fence
             m = _FENCE.match(line)
-            if m and m.group(2)[0] == marker[0] and len(m.group(2)) >= len(marker) and not line.strip().lstrip(marker[0]):
+            if (
+                m
+                and m.group(2)[0] == marker[0]
+                and len(m.group(2)) >= len(marker)
+                and not line.strip().lstrip(marker[0])
+            ):
                 cur.blocks.append(Block("code", "\n".join(lines), lang))
                 fence = None
             else:
@@ -285,7 +290,7 @@ def convert_text(text: str, relpath: str, ccfg: dict, system: str | None = None)
     min_c, max_c = int(ccfg["min_section_chars"]), int(ccfg["max_section_chars"])
     qts, tts = ccfg["question_templates"], ccfg["task_templates"]
     examples: list[dict] = []
-    for si, sec in enumerate(sections):
+    for sec in sections:
         title = sec.title
         src = f"{relpath}#{' > '.join(sec.path)}"
         prefix = [{"role": "system", "content": system}] if system else []
@@ -316,7 +321,9 @@ def convert_text(text: str, relpath: str, ccfg: dict, system: str | None = None)
 
 
 # ------------------------------------------------------------------ split / io
-def split_examples(examples: list[dict], val_fraction: float, seed: int, by: str = "example") -> tuple[list[dict], list[dict]]:
+def split_examples(
+    examples: list[dict], val_fraction: float, seed: int, by: str = "example"
+) -> tuple[list[dict], list[dict]]:
     """Deterministic train/held-out split. Order of the inputs does not matter for membership."""
     if not 0 <= val_fraction < 1:
         raise ValueError("val_fraction must be in [0, 1)")
@@ -335,7 +342,9 @@ def split_examples(examples: list[dict], val_fraction: float, seed: int, by: str
         tr = [e for e in examples if key(e) not in held]
         return tr, ev
     ranked = sorted(range(len(examples)), key=lambda i: (key(examples[i]), i))
-    n_val = min(len(examples) - 1, max(1, round(len(examples) * val_fraction))) if len(examples) > 1 and val_fraction else 0
+    n_val = (
+        min(len(examples) - 1, max(1, round(len(examples) * val_fraction))) if len(examples) > 1 and val_fraction else 0
+    )
     held = set(ranked[:n_val])
     return [e for i, e in enumerate(examples) if i not in held], [e for i, e in enumerate(examples) if i in held]
 
@@ -369,7 +378,9 @@ def convert_dir(root: Path, ccfg: dict, system: str | None, secrets_mode: str = 
                 text = cleaned
         stats["files"] += 1
         for ex in convert_text(text, rel, ccfg, system):
-            sig = hashlib.sha256(json.dumps(ex["messages"][-2:], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            sig = hashlib.sha256(
+                json.dumps(ex["messages"][-2:], sort_keys=True, ensure_ascii=False).encode()
+            ).hexdigest()
             if sig in seen:
                 stats["duplicates"] += 1
                 continue
@@ -408,7 +419,9 @@ def _cmd_convert(a: argparse.Namespace, ft: dict) -> int:
         print(f"error: no training pairs made from {root} (put .md files there)", file=sys.stderr)
         return 1
     frac = ccfg["val_fraction"] if a.val_fraction is None else a.val_fraction
-    train, held = split_examples(examples, frac, a.seed if a.seed is not None else ccfg["seed"], ccfg.get("split_by", "example"))
+    train, held = split_examples(
+        examples, frac, a.seed if a.seed is not None else ccfg["seed"], ccfg.get("split_by", "example")
+    )
     rep = Report()
     for i, ex in enumerate(train + held, 1):
         validate_example(ex, rep, prefix=f"example {i}: ")
@@ -417,11 +430,17 @@ def _cmd_convert(a: argparse.Namespace, ft: dict) -> int:
         return 1
     write_jsonl(out_train, train)
     write_jsonl(out_eval, held)
-    print(f"files: {stats['files']}  qa: {stats['qa']}  tool: {stats['tool']}  duplicates dropped: {stats['duplicates']}  "
-          f"secrets found: {stats['secrets']}")
+    print(
+        f"files: {stats['files']}  qa: {stats['qa']}  tool: {stats['tool']}  "
+        f"duplicates dropped: {stats['duplicates']}  "
+        f"secrets found: {stats['secrets']}"
+    )
     print(f"train: {len(train)} -> {out_train}\neval:  {len(held)} -> {out_eval}")
     if rep.errors:
-        print(f"WARNING: {len(rep.errors)} validation problem(s) remain (secrets were not scrubbed). Do not upload this data.")
+        print(
+            f"WARNING: {len(rep.errors)} validation problem(s) remain (secrets were not scrubbed). "
+            "Do not upload this data."
+        )
         return 3
     return 0
 
@@ -453,7 +472,9 @@ def _cmd_split(a: argparse.Namespace, ft: dict) -> int:
     ccfg = ft["convert"]
     exs = read_jsonl(Path(a.input))
     frac = ccfg["val_fraction"] if a.val_fraction is None else a.val_fraction
-    train, held = split_examples(exs, frac, a.seed if a.seed is not None else ccfg["seed"], a.by or ccfg.get("split_by", "example"))
+    train, held = split_examples(
+        exs, frac, a.seed if a.seed is not None else ccfg["seed"], a.by or ccfg.get("split_by", "example")
+    )
     write_jsonl(Path(a.train), train)
     write_jsonl(Path(a.eval), held)
     print(f"train: {len(train)} -> {a.train}\neval:  {len(held)} -> {a.eval}")
@@ -461,7 +482,9 @@ def _cmd_split(a: argparse.Namespace, ft: dict) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="finetune.convert", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="finetune.convert", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--config", help="extra YAML file merged over the finetune: section")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("convert", help="Markdown folder -> train.jsonl + eval.jsonl")

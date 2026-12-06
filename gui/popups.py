@@ -4,13 +4,36 @@ from __future__ import annotations
 import time
 from html import escape
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from gui.anim import fade_in, mix_color
 from gui.widgets import WARN, RobotWidget, hbox, icon, plain_tip, vbox
+
 
 class ToggleSwitch(QAbstractButton):
     """An on/off switch (checkable; Space toggles it when focused)."""
@@ -186,7 +209,9 @@ class ToolsPopup(QFrame):
                 it.widget().deleteLater()
         q = self.filter.text().strip().lower()
         kinds = ("builtin",) if self._tab == "builtin" else ("plugin", "sample")
-        shown = [e for e in self.entries if e["kind"] in kinds and (not q or q in (e["name"] + " " + e["desc"]).lower())]
+        shown = [
+            e for e in self.entries if e["kind"] in kinds and (not q or q in (e["name"] + " " + e["desc"]).lower())
+        ]
         if self._tab == "plugins" and self.note:
             n = QLabel(self.note)
             n.setObjectName("toolNote")
@@ -242,8 +267,9 @@ class ToolsPopup(QFrame):
         if e["kind"] == "sample":
             b = QPushButton("Add")
             b.setObjectName("tbtn")
-            b.setToolTip(f"Copy {e.get('path', '')} into plugins/ and load it")
-            b.clicked.connect(lambda _c=False, path=e.get("path", ""): self.add_sample.emit(path))
+            path = e.get("path", "")
+            b.setToolTip(f"Copy {path} into plugins/ and load it")
+            b.clicked.connect(lambda _c=False, path=path: self.add_sample.emit(path))
             hl.addWidget(b, 0, Qt.AlignVCenter)
         else:
             sw = ToggleSwitch(self.accent)
@@ -487,7 +513,7 @@ class ModelPicker(QWidget):
             return
         super().keyPressEvent(ev)
 
-    def choose(self, card: "ModelCard") -> None:
+    def choose(self, card: ModelCard) -> None:
         """The picked card stays lit and its robot starts thinking; the others fade; then the screen fades away."""
         if self._done or not card.isEnabled():
             return

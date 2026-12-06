@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from gui.chat import Bubble
 from gui.popups import ModelPicker
-from gui.style import MODEL_BLURBS, MODE_HELP, MODE_LABELS, build_qss, mode_label, set_wordmark
+from gui.style import MODE_HELP, MODE_LABELS, MODEL_BLURBS, build_qss, mode_label, set_wordmark
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
 from gui.widgets import SessionRow, dot_icon
 
@@ -29,7 +29,9 @@ class ModelsMixin:
         self.run_bg(self.engine.list_models, ok, lambda e: None)
 
     def fill_models(self) -> None:
-        """Model drop-down from llm.choices. Models that do not work in this mode, or are not installed, are greyed out."""
+        """Model drop-down from llm.choices.
+
+        Models that do not work in this mode, or are not installed, are greyed out."""
         box = self.model_box
         choices = self.engine.model_choices(self._installed)
         allowed = [c["label"] for c in choices if c["allowed"]]

@@ -8,9 +8,31 @@ import zlib
 from html import escape
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPolygonF, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLayout, QPlainTextEdit, QPushButton, QSizePolicy, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QConicalGradient,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from gui.anim import fade_in, mix_color
 from gui.logo import STATES, logo_svg, robot_pose
@@ -688,7 +710,9 @@ class ElidedLabel(QLabel):
         p.setFont(self.font())
         p.setPen(self.palette().color(self.foregroundRole()))
         r = self.contentsRect()
-        p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, self.fontMetrics().elidedText(self._full, Qt.ElideRight, r.width()))
+        p.drawText(
+            r, Qt.AlignVCenter | Qt.AlignLeft, self.fontMetrics().elidedText(self._full, Qt.ElideRight, r.width())
+        )
         p.end()
 
 

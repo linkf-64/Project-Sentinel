@@ -77,7 +77,7 @@ def test_reply_latency(model):
         e.session.agent.messages = []   # each question: first message of a new chat
         first: list[float] = []
         t = time.monotonic()
-        out = e.session.agent.run(q, lambda c: first or first.append(time.monotonic() - t))
+        out = e.session.agent.run(q, lambda c, first=first, t=t: first or first.append(time.monotonic() - t))
         total = time.monotonic() - t
         fw = first[0] if first else total
         rows.append([time.strftime("%Y-%m-%d %H:%M:%S"), _git_rev(), model, e.effort, q,

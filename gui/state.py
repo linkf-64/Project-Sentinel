@@ -53,13 +53,9 @@ class GuiState:
             log.warning("gui state %s is unreadable (%s) and could not be backed up: %s", self.path, err, e)
 
     @classmethod
-    def for_history(cls, history) -> "GuiState":
+    def for_history(cls, history) -> GuiState:
         """Beside the history database file; in memory when the history is in memory."""
-        try:
-            row = history._db.execute("PRAGMA database_list").fetchone()
-            f = row[2] if row else ""
-        except Exception:  # noqa: BLE001
-            f = ""
+        f = getattr(history, "path", None)
         return cls(Path(f).with_name("gui_state.json") if f else None)
 
     def _save(self) -> None:

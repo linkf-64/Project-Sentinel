@@ -32,32 +32,25 @@ class ToolsMixin:
         "kali_shell": ("Shell", "Run a command in the Kali box", "Kali"),
         "host_shell": ("Shell", "Run an allowlisted command on this computer", "This computer"),
     }
-    DEFAULT_RISK = {"nmap_scan": "network_active", "whatweb": "network_active", "nikto": "network_active",
-                    "ffuf": "network_active", "kali_shell": "network_active", "host_shell": "write", "write_file": "write"}
+    DEFAULT_RISK = {
+        "nmap_scan": "network_active",
+        "whatweb": "network_active",
+        "nikto": "network_active",
+        "ffuf": "network_active",
+        "kali_shell": "network_active",
+        "host_shell": "write",
+        "write_file": "write",
+    }
     RISK_LABELS = {"read": "Read", "write": "Write", "network_active": "Network", "destructive": "Destructive"}
 
     def _all_tools(self):
-        """(agent, every tool the session loaded). The full set is remembered on the agent, so a tool that was
-        switched off can be switched on again."""
+        """(agent, every tool the session loaded, switched on or off)."""
         agent = getattr(self.engine.session, "agent", None)
-        if agent is None:
-            return None, {}
-        full = getattr(agent, "_gui_all_tools", None)
-        if full is None:
-            full = agent._gui_all_tools = (dict(getattr(agent, "tools", None) or {}),
-                                           list(getattr(agent, "schemas", None) or []))
-        return agent, full[0]
+        return agent, dict(getattr(agent, "all_tools", None) or {})
 
     def _apply_tool_switches(self) -> None:
         """Hide switched-off tools from the model (tool list and tool schemas) before the next turn."""
-        agent, tools = self._all_tools()
-        off = self.gui_state.tools_off
-        self.engine.set_tools_off(off)  # also applied when reload_tools rebuilds the tools
-        if agent is not None:
-            agent.tools = {n: t for n, t in tools.items() if n not in off}
-            if hasattr(agent, "schemas"):
-                agent.schemas = [sc for sc in agent._gui_all_tools[1]
-                                 if (sc.get("function") or sc).get("name") not in off]
+        self.engine.set_tools_off(self.gui_state.tools_off)
         self._update_tools_btn()
 
     def _update_tools_btn(self) -> None:
@@ -103,15 +96,14 @@ class ToolsMixin:
         cur = self.engine.mode
         out = self._builtin_entries(tools, off, cur)
         for name, t in tools.items():
-            inner = getattr(t, "_inner", t)
-            if not getattr(inner, "plugin", False):
+            if not getattr(t, "plugin", False):
                 continue
-            spec = getattr(inner, "spec", None) or {}
-            fn = (getattr(inner, "schema", None) or {}).get("function") or {}
+            spec = getattr(t, "spec", None) or {}
+            fn = (getattr(t, "schema", None) or {}).get("function") or {}
             where = {"kali": "Kali", "host": "This computer"}.get(spec.get("run_on"), "Plug-in")
             out.append(self._entry(name, fn.get("description") or spec.get("description", ""),
                                    where + (" · YAML" if spec else " · Python"), "Installed", "plugin",
-                                   getattr(inner, "risk", "read"), on=name not in off))
+                                   getattr(t, "risk", "read"), on=name not in off))
         pdir, disabled = self._plugin_dir()
         have = {e["name"] for e in out}
         if not pdir.is_dir():

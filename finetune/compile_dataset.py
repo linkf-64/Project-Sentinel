@@ -73,15 +73,23 @@ class Scope:
     def prompt_section(self) -> str:
         e = self.data.get("engagement", {})
         hosts = self.ins.get("hosts", []) + self.ins.get("wildcards", [])
-        lines = [f"Engagement scope ({e.get('name', 'engagement')}, {e.get('authorization_ref', '')}):".replace(", )", ")"),
-                 "- In scope: " + ", ".join(hosts + self.ins.get("cidrs", [])) + ".",
-                 "- Carved out (never target): " + ", ".join(self.out.get("hosts", []) + self.out.get("cidrs", [])) + ".",
-                 "- Non-production: " + ", ".join(sorted(self.np_hosts) + [str(n) for n in self.np_nets])
-                 + ". Everything else in scope is production: nmap -T3 or slower.",
-                 "- Rules: " + ", ".join(str(r).replace("_", " ") if isinstance(r, str) else
-                                         "; ".join(f"{k.replace('_', ' ')}: {v}" for k, v in r.items())
-                                         for r in self.data.get("rules", [])) + ".",
-                 "- Tools run in the Kali box. Anything not listed above is out of scope."]
+        lines = [
+            f"Engagement scope ({e.get('name', 'engagement')}, {e.get('authorization_ref', '')}):".replace(", )", ")"),
+            "- In scope: " + ", ".join(hosts + self.ins.get("cidrs", [])) + ".",
+            "- Carved out (never target): " + ", ".join(self.out.get("hosts", []) + self.out.get("cidrs", [])) + ".",
+            "- Non-production: "
+            + ", ".join(sorted(self.np_hosts) + [str(n) for n in self.np_nets])
+            + ". Everything else in scope is production: nmap -T3 or slower.",
+            "- Rules: "
+            + ", ".join(
+                str(r).replace("_", " ")
+                if isinstance(r, str)
+                else "; ".join(f"{k.replace('_', ' ')}: {v}" for k, v in r.items())
+                for r in self.data.get("rules", [])
+            )
+            + ".",
+            "- Tools run in the Kali box. Anything not listed above is out of scope.",
+        ]
         return "\n".join(lines)
 
 
@@ -104,11 +112,13 @@ def map_nmap(cmd: str, scope: Scope) -> tuple[str, dict]:
         if t in ("-F", "-sV", "-p-", "-sU", "-T4", "-T3"):
             f.add(t)
         elif t == "-p" and i + 1 < len(tok):
-            ports = tok[i + 1]; i += 1
+            ports = tok[i + 1]
+            i += 1
         elif t.startswith("-p") and len(t) > 2:
             ports = t[2:]
         elif t == "--top-ports" and i + 1 < len(tok):
-            f.add("top"); i += 1
+            f.add("top")
+            i += 1
         elif t.startswith("-"):
             return _shell(cmd)
         else:
@@ -138,11 +148,14 @@ def map_ffuf(cmd: str) -> tuple[str, dict]:
     i = 0
     while i < len(tok):
         if tok[i] == "-w" and i + 1 < len(tok):
-            wl = tok[i + 1]; i += 1
+            wl = tok[i + 1]
+            i += 1
         elif tok[i] == "-mc" and i + 1 < len(tok):
-            mc = tok[i + 1]; i += 1
+            mc = tok[i + 1]
+            i += 1
         elif tok[i] == "-u" and i + 1 < len(tok):
-            url = tok[i + 1]; i += 1
+            url = tok[i + 1]
+            i += 1
         elif tok[i] != "-ac":
             return _shell(cmd)
         i += 1
@@ -158,11 +171,14 @@ def map_nikto(cmd: str) -> tuple[str, dict]:
     tok, host, port, ssl, secs, i = shlex.split(cmd)[1:], None, None, False, None, 0
     while i < len(tok):
         if tok[i] == "-h" and i + 1 < len(tok):
-            host = tok[i + 1]; i += 1
+            host = tok[i + 1]
+            i += 1
         elif tok[i] == "-maxtime" and i + 1 < len(tok) and re.fullmatch(r"\d+s?", tok[i + 1]):
-            secs = int(tok[i + 1].rstrip("s")); i += 1
+            secs = int(tok[i + 1].rstrip("s"))
+            i += 1
         elif tok[i] == "-port" and i + 1 < len(tok):
-            port = tok[i + 1]; i += 1
+            port = tok[i + 1]
+            i += 1
         elif tok[i] == "-ssl":
             ssl = True
         else:
@@ -341,7 +357,14 @@ def run(a: argparse.Namespace) -> int:
 
     def src(ex):
         s = ex.get("_source", "?")
-        return "sentinel-v2/" + ex.get("_kind", "") if s.startswith("sentinel-v2") else s.split("/")[0] if s.startswith("sentinel/") else s
+        return (
+            "sentinel-v2/" + ex.get("_kind", "")
+            if s.startswith("sentinel-v2")
+            else s.split("/")[0]
+            if s.startswith("sentinel/")
+            else s
+        )
+
     counts = {sp: Counter(src(e) for e in rows) for sp, rows in final.items()}
     total = sum(len(r) for r in final.values())
     long_ids = {id(e) for e in synthetic + public}

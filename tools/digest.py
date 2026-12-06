@@ -39,8 +39,8 @@ def _free(args: list[str], out: str) -> str | None:
     def val(x: str) -> str:
         return x if human else _human(float(x) * scale)
     lines = out.splitlines()
-    head = next((l for l in lines if "total" in l and "used" in l), None)
-    mem = next((l for l in lines if l.startswith("Mem:")), None)
+    head = next((ln for ln in lines if "total" in ln and "used" in ln), None)
+    mem = next((ln for ln in lines if ln.startswith("Mem:")), None)
     if not head or not mem:
         return None
     cols, vals = head.split(), mem.split()[1:]
@@ -49,7 +49,7 @@ def _free(args: list[str], out: str) -> str | None:
         return None
     avail = d.get("available") or d.get("free")
     s = f"RAM: {val(avail)} available of {val(d['total'])} total ({val(d.get('used', '0'))} used)."
-    swap = next((l for l in lines if l.startswith("Swap:")), None)
+    swap = next((ln for ln in lines if ln.startswith("Swap:")), None)
     if swap and len(swap.split()) >= 3:
         _, st, su, *_ = swap.split()
         s += f" Swap: {val(su)} used of {val(st)}."
@@ -57,7 +57,7 @@ def _free(args: list[str], out: str) -> str | None:
 
 
 def _df(args: list[str], out: str) -> str | None:
-    rows = [l.split() for l in out.splitlines()[1:] if l.strip()]
+    rows = [ln.split() for ln in out.splitlines()[1:] if ln.strip()]
     skip = ("tmpfs", "devtmpfs", "efivarfs", "overlay", "none", "udev")
     parts, seen = [], {}
     for r in rows:

@@ -287,6 +287,8 @@ def test_shutdown_vm(vmcfg, monkeypatch):
     ok, msg = kali_box.shutdown_vm(vmcfg)
     assert ok and "shutting down" in msg and calls[-1][-2:] == ["shutdown", "kali-linux"]
     assert not kali_box.started_here(vmcfg)
-    monkeypatch.setattr(kali_box, "_run", lambda argv, timeout: subprocess.CompletedProcess(argv, 1, "", "domain is not running"))
+    monkeypatch.setattr(
+        kali_box, "_run", lambda argv, timeout: subprocess.CompletedProcess(argv, 1, "", "domain is not running")
+    )
     ok, msg = kali_box.shutdown_vm(vmcfg)
     assert not ok and "not running" in msg

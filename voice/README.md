@@ -6,6 +6,9 @@
 - Text cleaning strips markdown, drops fenced code (says "I've put the command on screen." once), speaks CIDR as "slash", and never splits on IPs, versions, paths, URLs, e.g./i.e./vs., or CVE ids. Unpunctuated text flushes at a clause boundary after ~200 chars.
 - Sinks (`voice/audio_out.py`): `SoundDeviceSink`, `FakeSink` (tests), `WavSink` (file).
 - Optional config keys: `voice.tts.piper_dir` (default `models/piper`), `voice.tts.kokoro_dir` (`models/kokoro`), `voice.tts.output_device` (default system).
+- `voice/turns.py`: `speak_turn(tts, turn)` runs one agent turn in a worker thread and speaks its text as it streams;
+  `make_barge_in(...)` is the barge-in rule; `text_bridge()` turns on_text calls into a TTS chunk iterator.
+  The text CLI (`--speak`), the voice CLI (`voice_loop.py`) and the GUI (`gui/voice_mode.py`) all use them.
 - Demo: `uv run python scripts/tts_demo.py [--stop-after 2] [--wav out.wav]`. Tests: `uv run pytest tests/voice_out`.
 
 # Voice input (STT / VAD / PTT)

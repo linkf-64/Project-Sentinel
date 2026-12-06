@@ -11,7 +11,9 @@ def test_section_present_and_complete(ft):
         for k in ("base_model", "train_file", "eval_file", "adapter_dir", "max_seq_len", "batch_size", "learning_rate",
                   "lora_r", "lora_target_modules", "seed"):
             assert k in bc, (b, k)
-        assert {"quant", "ollama_base_tag", "ollama_name", "gguf_dir", "merged_dir", "llama_cpp"} <= set(cfg.export_cfg(ft, b))
+        assert {"quant", "ollama_base_tag", "ollama_name", "gguf_dir", "merged_dir", "llama_cpp"} <= set(
+            cfg.export_cfg(ft, b)
+        )
 
 
 def test_production_and_dryrun_models(ft):

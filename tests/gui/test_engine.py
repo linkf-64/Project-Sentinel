@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,8 +154,20 @@ def test_open_session_loads_history_and_load_messages(engine):
     h = engine.history
     sid = h.new_session()
     h.append(sid, {"role": "user", "content": "scan 10.0.0.1"})
-    h.append(sid, {"role": "assistant", "content": None, "tool_calls": [
-        {"id": "1", "type": "function", "function": {"name": "nmap_scan", "arguments": json.dumps({"target": "10.0.0.1"})}}]})
+    h.append(
+        sid,
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "1",
+                    "type": "function",
+                    "function": {"name": "nmap_scan", "arguments": json.dumps({"target": "10.0.0.1"})},
+                }
+            ],
+        },
+    )
     h.append(sid, {"role": "tool", "tool_call_id": "1", "content": "ok: True"})
     h.append(sid, {"role": "user", "content": "[system note] Summarize"})
     h.append(sid, {"role": "assistant", "content": "Port 22 open."})
@@ -290,16 +303,16 @@ def test_tool_events_and_state(engine):
         risk = "read"
         def run(self, **kw): return "r"
 
+    from agent.loop import Agent
+
     events, states = [], []
     engine.on_tool = lambda ph, n, a: events.append((ph, n))
     engine.on_state = states.append
-    engine.session.agent.tools = {}
+    agent = Agent(None, [T()], engine.cfg, system_prompt="SYS")
+    engine._factory = lambda *a: SimpleNamespace(sid=engine.session_id, agent=agent, cancel=threading.Event())
     engine._build_session(engine.session_id)
-    engine.session.agent.tools = {"echo": T()}
-    # re-wrap as _build_session would
-    from gui.engine import _ObservedTool
-    wrapped = _ObservedTool(T(), engine._tool_event)
-    assert wrapped.run(a=1) == "r" and wrapped.name == "echo"
+    assert agent.on_tool is not None  # the engine observes the new session's agent
+    assert agent._execute({"name": "echo", "arguments": {"a": 1}}).endswith("r")
     assert events == [("start", "echo"), ("end", "echo")]
     assert states == ["tool", "thinking"]
 
@@ -548,7 +561,9 @@ def test_warm_llm_loads_model_with_keep_alive(cfg):
     url, body = post.calls[-1]
     assert url.endswith("/api/generate") and "/v1" not in url
     assert body == {"model": e.model, "keep_alive": cfg["llm"].get("keep_alive") or "60m"}
-    Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post(fail=True)).warm_llm(wait=True)
+    Engine(cfg, history=History(":memory:"), session_factory=FakeSession, http_post=_Post(fail=True)).warm_llm(
+        wait=True
+    )
 
 
 def test_model_switch_unloads_old_and_warms_new(cfg):
@@ -621,7 +636,7 @@ def test_warm_llm_prefills_real_prompt(cfg):
         fallback = False
         cfg = e.cfg
 
-        def _payload(self):
+        def request_messages(self):
             return [{"role": "system", "content": "SYS"}]
     e.session.agent = A()
     e.warm_llm(wait=True)

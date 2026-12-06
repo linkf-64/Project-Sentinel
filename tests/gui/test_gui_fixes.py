@@ -20,7 +20,8 @@ from gui.engine import Engine, GuiConfirmer  # noqa: E402
 from gui.state import GuiState  # noqa: E402
 from gui.widgets import ToolCard  # noqa: E402
 from memory.history import History  # noqa: E402
-from tests.gui.test_app_smoke import FakeSession as AppFakeSession, app, pump, win  # noqa: E402,F401
+from tests.gui.test_app_smoke import FakeSession as AppFakeSession  # noqa: E402
+from tests.gui.test_app_smoke import app, pump, win  # noqa: E402,F401  (app, win: pytest fixtures)
 
 
 # ---------------------------------------------------------------- G4 state file
@@ -59,7 +60,9 @@ def test_state_save_is_atomic_and_leaves_no_temp_files(tmp_path, monkeypatch):
     st.set_tool("nmap_scan", False)
     st.set_tool("nikto", False)
     assert len(calls) == 2 and len(synced) == 2
-    assert all(b == f and a != f and a.parent == tmp_path for a, b in map(lambda p: (type(f)(p[0]), type(f)(p[1])), calls))
+    assert all(
+        b == f and a != f and a.parent == tmp_path for a, b in map(lambda p: (type(f)(p[0]), type(f)(p[1])), calls)
+    )
     assert json.loads(f.read_text(encoding="utf-8"))["tools_off"] == ["nmap_scan", "nikto"]
     assert [p.name for p in tmp_path.iterdir()] == ["gui_state.json"]
 
@@ -244,20 +247,11 @@ def name_ok(n):
     return n
 
 
-class _ToolAgent:
-    def __init__(self):
-        self.tools = {n: _Tool(n) for n in ("a", "b")}
-        self.schemas = [t.schema for t in self.tools.values()]
-
-    def set_tools(self, tools):  # like Agent.set_tools: forgets the GUI's switches
-        self.tools = {t.name: t for t in tools}
-        self.schemas = [t.schema for t in tools]
-
-
 class _ToolSess(_Sess):
     def __init__(self, *a):
         super().__init__(*a)
-        self.agent = _ToolAgent()
+        from agent.loop import Agent
+        self.agent = Agent(None, [_Tool(n) for n in ("a", "b")], load_config(), system_prompt="SYS")
 
 
 def test_reload_tools_keeps_switches_and_observers():
@@ -269,5 +263,5 @@ def test_reload_tools_keeps_switches_and_observers():
     agent.set_tools([_Tool("a"), _Tool("b"), _Tool("c")])
     assert set(agent.tools) == {"a", "c"}
     assert [s["function"]["name"] for s in agent.schemas] == ["a", "c"]
-    agent.tools["c"].run()
+    agent._execute({"name": "c", "arguments": {}})
     assert ("start", "c") in events and ("end", "c") in events

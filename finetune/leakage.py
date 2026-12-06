@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
-from typing import Callable, Iterable
+from collections.abc import Callable, Iterable
 
 import numpy as np
 
@@ -39,7 +39,9 @@ def user_text(ex: dict) -> str:
 
 
 def full_text(ex: dict) -> str:
-    """All non-system content plus tool calls. Catches rows whose prompts differ but whose whole exchange is the same."""
+    """All non-system content plus tool calls.
+
+    Catches rows whose prompts differ but whose whole exchange is the same."""
     parts = []
     for m in ex.get("messages", []):
         if m.get("role") == "system":
@@ -150,7 +152,9 @@ def find_leaks(train: list[dict], evals: list[dict], threshold: float = THRESHOL
                 continue
             ti, ej = (i, j - n_t) if i < n_t else (j, i - n_t)
             sim = jaccard(shs[ti], shs[n_t + ej])
-            if sim >= threshold and (ej not in leaks or leaks[ej]["reason"] != "skeleton" and sim > leaks[ej]["jaccard"]):
+            if sim >= threshold and (
+                ej not in leaks or leaks[ej]["reason"] != "skeleton" and sim > leaks[ej]["jaccard"]
+            ):
                 leaks[ej] = {"eval_index": ej, "train_index": ti, "reason": reason, "jaccard": sim}
     return [leaks[k] for k in sorted(leaks)]
 
@@ -158,7 +162,10 @@ def find_leaks(train: list[dict], evals: list[dict], threshold: float = THRESHOL
 def format_leaks(leaks: list[dict], train: list[dict], evals: list[dict], limit: int = 10) -> str:
     lines = []
     for lk in leaks[:limit]:
-        e, t = user_text(evals[lk["eval_index"]]).strip().replace("\n", " "), user_text(train[lk["train_index"]]).strip().replace("\n", " ")
+        e, t = (
+            user_text(evals[lk["eval_index"]]).strip().replace("\n", " "),
+            user_text(train[lk["train_index"]]).strip().replace("\n", " "),
+        )
         lines.append(f"  [{lk['reason']}, jaccard {lk['jaccard']:.2f}]\n    eval : {e[:110]}\n    train: {t[:110]}")
     if len(leaks) > limit:
         lines.append(f"  ... and {len(leaks) - limit} more")

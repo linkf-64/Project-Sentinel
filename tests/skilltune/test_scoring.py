@@ -4,10 +4,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skilltune"))
 
 import pytest  # noqa: E402
-
+from prepare_splits import split  # noqa: E402
 from sentinel_env.judge import parse  # noqa: E402
 from sentinel_env.scoring import score, speed  # noqa: E402
-from prepare_splits import split  # noqa: E402
 
 ITEM = {"id": "r01", "q": "q", "facts": ["a", "b"]}
 TOOL_ITEM = {"id": "r02", "q": "q", "facts": ["a"], "tool": "host_shell"}

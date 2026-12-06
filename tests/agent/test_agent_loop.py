@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from agent.loop import Agent, MAX_STEPS_MSG
+from agent.loop import MAX_STEPS_MSG, Agent
 from core.interfaces import ToolResult
 from llm.client import OpenAICompatLLM, ThinkStripper, parse_text_tool_calls
 
@@ -18,8 +18,7 @@ class FakeLLM:
 
     def chat(self, messages, tools, stream=True):
         self.calls.append((json.loads(json.dumps(messages)), tools))
-        for d in self.script.pop(0):
-            yield d
+        yield from self.script.pop(0)
 
 
 class EchoTool:
@@ -477,7 +476,10 @@ def test_per_model_skill_file(tmp_path):
     base.write_text("BASE")
     own.write_text("OWN")
     c = qcfg(prompt_file=str(base))
-    c["agent"]["quick"]["model_prompt_files"] = {"sentinel-ft:latest": str(own), "qwen3.5:9b": str(tmp_path / "gone.txt")}
+    c["agent"]["quick"]["model_prompt_files"] = {
+        "sentinel-ft:latest": str(own),
+        "qwen3.5:9b": str(tmp_path / "gone.txt"),
+    }
     c["llm"]["model"] = "sentinel-ft"
     assert skill_file(c) == str(own)
     c["llm"]["model"] = "qwen3.5:9b"            # file missing: fall back to the shared skill
@@ -499,7 +501,7 @@ def test_turn_note_only_in_request_and_tool_rounds():
     assert a.messages[0] == {"role": "user", "content": "go"}           # stored without the note
     assert llm.calls[1][1] is None                                       # tool budget of 1 used up
     a.set_turn(None)
-    assert a._payload()[1] == {"role": "user", "content": "go"}
+    assert a.request_messages()[1] == {"role": "user", "content": "go"}
 
 
 def test_client_turn_overrides_think_and_max_tokens():
@@ -535,7 +537,7 @@ def test_compact_keeps_last_turns_and_summary_first():
         ["question2", "answer2", "question3", "answer3"]
     req = llm.calls[0][0]
     assert req[0]["role"] == "system" and "question 0" in req[1]["content"] and "question 2" not in req[1]["content"]
-    assert a._payload()[0]["content"] == "SYS"          # system prompt stays first (cache)
+    assert a.request_messages()[0]["content"] == "SYS"          # system prompt stays first (cache)
 
 
 def test_compact_does_nothing_when_short_or_few_turns_or_empty_summary():
@@ -727,7 +729,7 @@ def test_response_closed_on_generator_close_and_on_error():
 
     for items, close_early in (([_chunk("a"), _chunk("b")], True), ([_chunk("a"), RuntimeError("net")], False)):
         llm, f = llm_with([])
-        f._create = lambda **kw: Resp(items)
+        f._create = lambda items=items, **kw: Resp(items)
         f.chat = NS(completions=NS(create=f._create))
         g = llm.chat([], None)
         next(g)

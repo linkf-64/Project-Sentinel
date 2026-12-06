@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from agent.prompts import load_system_prompt, quick_cfg, with_skills, with_tools
 from core.interfaces import LLM, Tool, ToolResult
 from core.text import clean_text
+
+log = logging.getLogger(__name__)
 
 NUDGE = ("[system note] Summarize the tool results above for the user in two or three "
          "spoken sentences, then suggest the next step.")
@@ -167,32 +170,64 @@ class Agent:
     def __init__(self, llm: LLM, tools: list[Tool], cfg: dict[str, Any],
                  history: list[dict] | None = None, system_prompt: str | None = None) -> None:
         self.llm = llm
-        self.tools = {t.name: t for t in tools}
         self.cfg = cfg
         self.max_steps = cfg["agent"].get("max_steps", 8)
         self.max_chars = cfg["agent"].get("max_tool_output_chars", 6000)
         self.fallback = cfg["llm"].get("tool_calling", "auto") == "json_fallback"
-        self.schemas = [t.schema for t in tools]
         self._base_prompt = with_skills(system_prompt if system_prompt is not None else load_system_prompt(cfg), cfg)
         self.tool_rounds = int(quick_cfg(cfg).get("tool_rounds") or 0)  # 0 = no limit
-        self._update_system()
+        # Tools: _all_tools is every loaded tool; `tools` / `schemas` are the enabled ones the model sees.
+        self._all_tools: dict[str, Tool] = {t.name: t for t in tools}
+        self._disabled: frozenset[str] = frozenset()
+        # on_tool(phase, name, args): phase is "start" before a tool runs and "end" after it (UI status).
+        self.on_tool: Callable[[str, str, dict], None] | None = None
+        self._apply_tools()
         self.messages: list[dict] = sanitize_history(history) if history else []
         self.cut_current = False  # the current user message was cut to fit the context window
         self._turn_start: int | None = None  # index of the current question in self.messages
         self._summaries: list[str] = []
         self.turn: dict[str, Any] = {}   # per-question overrides (auto effort); see set_turn
 
+    # ------------------------------------------------------------ tool set
+    @property
+    def all_tools(self) -> dict[str, Tool]:
+        """Every loaded tool, enabled or not (a copy)."""
+        return dict(self._all_tools)
+
     def set_tools(self, tools: list[Tool]) -> None:
-        """Replace the tool set (reload_tools). Tools that the app switched off stay off."""
-        off: set[str] = set()
-        full = getattr(self, "_gui_all_tools", None)
-        if full is not None:
-            off = set(full[0]) - set(self.tools)
-            self._gui_all_tools = ({t.name: t for t in tools}, [t.schema for t in tools])
-        keep = [t for t in tools if t.name not in off]
+        """Replace the tool set (reload_tools). Disabled tool names stay disabled."""
+        self._all_tools = {t.name: t for t in tools}
+        self._apply_tools()
+
+    @property
+    def disabled(self) -> frozenset[str]:
+        """Tool names hidden from the model (set with set_disabled)."""
+        return self._disabled
+
+    def set_disabled(self, names: Iterable[str]) -> None:
+        """Hide these tools from the model from the next request on. Unknown names are kept, so a
+        disabled plug-in stays off after a reload."""
+        self._disabled = frozenset(names)
+        self._apply_tools()
+
+    def _apply_tools(self) -> None:
+        keep = [t for n, t in self._all_tools.items() if n not in self._disabled]
         self.tools = {t.name: t for t in keep}
         self.schemas = [t.schema for t in keep]
         self._update_system()
+
+    @property
+    def turn_start(self) -> int | None:
+        """Index of the current (or last) question in self.messages; None before the first question."""
+        return self._turn_start
+
+    def _tool_event(self, phase: str, name: str, args: dict) -> None:
+        if self.on_tool is None:
+            return
+        try:
+            self.on_tool(phase, name, args)
+        except Exception:  # a broken observer must not change the tool result
+            log.debug("on_tool observer failed", exc_info=True)
 
     def _update_system(self) -> None:
         """Build the system message; json_fallback adds the tool descriptions to it."""
@@ -207,7 +242,8 @@ class Agent:
         if set_llm:
             set_llm(self.turn)
 
-    def _payload(self) -> list[dict]:
+    def request_messages(self) -> list[dict]:
+        """The messages of the next LLM request: system prompt, history, and the per-question note."""
         msgs = self.messages
         if msgs and msgs[0].get("role") == "system":
             msgs = msgs[1:]
@@ -319,7 +355,7 @@ class Agent:
                 lines.append(f"{role}: {content[:1500]}")
         prompt = SUMMARY_SHORTEN_PROMPT if keep_all else SUMMARY_PROMPT
         req = [{"role": "system", "content": prompt}, {"role": "user", "content": "\n".join(lines)}]
-        prev = dict(getattr(self.llm, "_turn", {}) or {})
+        prev = dict(getattr(self.llm, "turn", None) or {})
         set_llm = getattr(self.llm, "set_turn", None)
         if set_llm:
             set_llm({"max_tokens": 400, "think": False})
@@ -341,12 +377,15 @@ class Agent:
         missing = [r for r in params.get("required", []) if r not in args]
         if missing:
             return f"ERROR: missing required argument(s) for '{name}': {', '.join(missing)}."
+        self._tool_event("start", name, args)
         try:
             res = tool.run(**args)
         except TypeError as e:
             return f"ERROR: bad arguments for '{name}': {e}"
         except Exception as e:  # tool bug must not crash the agent
             return f"ERROR: tool '{name}' failed: {type(e).__name__}: {e}"
+        finally:
+            self._tool_event("end", name, args)
         if not isinstance(res, ToolResult):
             return f"ok: True\noutput:\n{str(res)[: self.max_chars]}"
         if res.summary:
@@ -377,8 +416,8 @@ class Agent:
             # json_fallback: the client sends no schemas to the server, but needs them to parse text calls
             tools = None if capped else (self.schemas or None)
             try:
-                payload = self._payload()
-                stream = _cancellable(lambda: self.llm.chat(payload, tools, True), cancelled)
+                payload = self.request_messages()
+                stream = _cancellable(lambda p=payload, t=tools: self.llm.chat(p, t, True), cancelled)
                 for delta in stream:
                     if cancelled():
                         stream.close()

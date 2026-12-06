@@ -91,7 +91,7 @@ class Listener:
         ring = RingBuffer(0.3)
         rec: list[np.ndarray] | None = None
         self.source.start()
-        if self.ptt and self.ptt.path and not self.ptt._thread:
+        if self.ptt and self.ptt.path and not self.ptt.started:
             self.ptt.start()
         try:
             while not self._stop.is_set():

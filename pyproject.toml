@@ -5,15 +5,15 @@ requires-python = ">=3.12"
 dependencies = [
     "fastembed==0.9.1",
     "faster-whisper==1.2.1",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "kokoro-onnx==0.6.1",
-    "lancedb==0.41.0",
+    "lancedb==0.42.1",
     "numpy==2.5.5",
     "onnxruntime==1.32.0",
-    "openai==3.55.1",
-    "piper-tts==1.8.0",
-    "pyside6==6.12.0",
-    "pyyaml==6.0.3",
+    "openai==3.65.0",
+    "piper-tts==1.9.0",
+    "pyside6==6.12.1",
+    "pyyaml==6.0.4",
     "rich==15.0.0",
     "sounddevice==0.5.6",
     "soundfile==0.14.0",
@@ -22,6 +22,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "ruff==0.17.6",
 ]
 # Fine-tuning pipeline (local CPU dry run, GGUF export). Not synced by default:
 #   uv sync --group finetune
@@ -54,3 +55,27 @@ markers = [
     "stress: large stress suites in tests/stress (minutes); run with -m stress",
 ]
 addopts = "-m 'not finetune_slow and not latency and not stress'"
+
+# Lint: `uv run ruff check .`. The code is not auto-formatted: do not run `ruff format` on whole files.
+# To wrap one long statement: `uv run ruff format --range=<line>:1-<line+1>:1 <file>`.
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["finetune/outputs", "DATASET", "Claude outputs"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, bugbear, pyupgrade
+select = ["E", "W", "F", "I", "B", "UP"]
+ignore = [
+    "E731",  # a lambda bound to a name is fine for short callbacks
+    "B905",  # zip() without strict=: lengths differ on purpose in places; add strict= where it matters
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["F811"]             # pytest fixtures imported from another test module
+"finetune/data/**" = ["E501"]     # training examples: long strings are data
+"gui/style.py" = ["E501"]         # Qt stylesheet template
+"gui/logo.py" = ["E501"]          # SVG template
+
+[tool.ruff.format]
+quote-style = "preserve"

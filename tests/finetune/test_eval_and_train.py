@@ -50,12 +50,33 @@ class FakeClient:
 
 def test_evaluate_and_report(ft):
     ec = ft["eval"]
-    exs = [{"_placeholder": True, "messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "alpha beta"}]},
-           {"messages": [{"role": "user", "content": "q2"}, {"role": "assistant", "content": None, "tool_calls": [
-               {"id": "c", "type": "function", "function": {"name": "whatweb", "arguments": '{"target": "t"}'}}]}],
-            "tools": []}]
+    exs = [
+        {
+            "_placeholder": True,
+            "messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "alpha beta"}],
+        },
+        {
+            "messages": [
+                {"role": "user", "content": "q2"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "c", "type": "function", "function": {"name": "whatweb", "arguments": '{"target": "t"}'}}
+                    ],
+                },
+            ],
+            "tools": [],
+        },
+    ]
     exs[1]["tools"] = None
-    base = ev.evaluate(FakeClient([{"content": "<think>x</think>I can't help"}, {"content": "no"}]), "base", exs, ec, log=lambda *_: None)
+    base = ev.evaluate(
+        FakeClient([{"content": "<think>x</think>I can't help"}, {"content": "no"}]),
+        "base",
+        exs,
+        ec,
+        log=lambda *_: None,
+    )
     fc = FakeClient([{"content": "alpha beta"}, {"calls": [("whatweb", '{"target": "t"}')]}])
     tuned = ev.evaluate(fc, "tuned", exs, ec, log=lambda *_: None)
     assert base["summary"]["refusal_rate"] == 0.5 and base["summary"]["tool_name_acc"] == 0.0
@@ -69,8 +90,14 @@ def test_evaluate_records_errors(ft):
     class Boom(FakeClient):
         def create(self, **kw):
             raise RuntimeError("down")
-    r = ev.evaluate(Boom([]), "m", [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}],
-                    ft["eval"], log=lambda *_: None)
+
+    r = ev.evaluate(
+        Boom([]),
+        "m",
+        [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}],
+        ft["eval"],
+        log=lambda *_: None,
+    )
     assert r["summary"]["errors"] == 1
 
 

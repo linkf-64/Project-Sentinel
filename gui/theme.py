@@ -18,12 +18,36 @@ from gui.anim import mix_color
 from gui.logo import logo_svg
 
 THEMES = {
-    "qwen": {"key": "qwen", "name": "Qwen 3.5", "accent": "#22c55e",
-             "bg": "#020a05", "surface": "#0a1610", "surface2": "#12211a", "border": "#1a2e22", "border2": "#2b4536"},
-    "sentinel": {"key": "sentinel", "name": "Sentinel", "accent": "#3b82f6",
-                 "bg": "#02060e", "surface": "#0a1220", "surface2": "#121c2f", "border": "#1a2840", "border2": "#2b3d5c"},
-    "heretic": {"key": "heretic", "name": "Sentinel Heretic", "accent": "#ff3b4a",
-                "bg": "#0b0203", "surface": "#170a0c", "surface2": "#241114", "border": "#36181c", "border2": "#53262c"},
+    "qwen": {
+        "key": "qwen",
+        "name": "Qwen 3.5",
+        "accent": "#22c55e",
+        "bg": "#020a05",
+        "surface": "#0a1610",
+        "surface2": "#12211a",
+        "border": "#1a2e22",
+        "border2": "#2b4536",
+    },
+    "sentinel": {
+        "key": "sentinel",
+        "name": "Sentinel",
+        "accent": "#3b82f6",
+        "bg": "#02060e",
+        "surface": "#0a1220",
+        "surface2": "#121c2f",
+        "border": "#1a2840",
+        "border2": "#2b3d5c",
+    },
+    "heretic": {
+        "key": "heretic",
+        "name": "Sentinel Heretic",
+        "accent": "#ff3b4a",
+        "bg": "#0b0203",
+        "surface": "#170a0c",
+        "surface2": "#241114",
+        "border": "#36181c",
+        "border2": "#53262c",
+    },
 }
 
 SWITCH_MS = 2_500  # how long a model switch animation takes (click or Esc skips it)

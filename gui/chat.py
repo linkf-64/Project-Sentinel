@@ -4,9 +4,8 @@ from __future__ import annotations
 import re
 from html import escape
 
-from PySide6.QtCore import QEasingCurve, QMimeData, QTimer, QVariantAnimation, Qt, Signal
-from PySide6.QtWidgets import (QFrame, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser,
-                               QWidget)
+from PySide6.QtCore import QEasingCurve, QMimeData, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QWidget
 
 from gui.anim import fade_in, grow_in, mix_color
 from gui.render import render_html, strip_think_stream
@@ -19,7 +18,7 @@ _LONG_RUN_RE = re.compile(r"\S{200,}")
 _ZWSP = "\u200b"
 
 
-def _break_run(m: "re.Match[str]") -> str:
+def _break_run(m: re.Match[str]) -> str:
     run = m.group(0)
     return _ZWSP.join(run[i:i + 100] for i in range(0, len(run), 100))
 

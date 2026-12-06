@@ -96,7 +96,9 @@ def make_client(base_url: str, api_key: str, timeout: float):
 def ask(client, model: str, messages: list[dict], tools: list[dict] | None, ec: dict) -> tuple[str, list[dict]]:
     from llm.client import strip_think
 
-    kw: dict[str, Any] = dict(model=model, messages=messages, temperature=ec["temperature"], max_tokens=ec["max_tokens"])
+    kw: dict[str, Any] = dict(
+        model=model, messages=messages, temperature=ec["temperature"], max_tokens=ec["max_tokens"]
+    )
     if tools:
         kw["tools"] = tools
     if ec.get("extra_body"):
@@ -144,9 +146,15 @@ def _fmt(v: float | None) -> str:
 
 
 def render_report(base: dict, tuned: dict, eval_file: str, placeholder: bool) -> str:
-    lines = ["# Fine-tune evaluation", "",
-             f"- Held-out file: `{eval_file}`", f"- Base model: `{base['model']}`", f"- Tuned model: `{tuned['model']}`",
-             f"- Examples: {base['summary']['n']}", ""]
+    lines = [
+        "# Fine-tune evaluation",
+        "",
+        f"- Held-out file: `{eval_file}`",
+        f"- Base model: `{base['model']}`",
+        f"- Tuned model: `{tuned['model']}`",
+        f"- Examples: {base['summary']['n']}",
+        "",
+    ]
     if placeholder:
         lines += ["> **PLACEHOLDER DATA.** These numbers test the pipeline only. They say nothing about quality.", ""]
     lines += ["| Metric | Base | Tuned |", "|---|---|---|"]
@@ -158,10 +166,16 @@ def render_report(base: dict, tuned: dict, eval_file: str, placeholder: bool) ->
     lines += ["", "## Replies", ""]
     for rb, rt in zip(base["rows"], tuned["rows"]):
         ref = rb["reference"]
-        want = ("tool call " + ref["tool_calls"][0]["function"]["name"]) if ref.get("tool_calls") else (ref.get("content") or "")
+        want = (
+            ("tool call " + ref["tool_calls"][0]["function"]["name"])
+            if ref.get("tool_calls")
+            else (ref.get("content") or "")
+        )
         lines += [f"### {rb['i']}. {rb['prompt'][:120]}", "", f"- Reference: {want[:400]}"]
         for label, r in (("Base", rb), ("Tuned", rt)):
-            shown = r["content"][:400] or (f"tool call {r['calls'][0]['name']} {r['calls'][0]['arguments']}" if r["calls"] else "(empty)")
+            shown = r["content"][:400] or (
+                f"tool call {r['calls'][0]['name']} {r['calls'][0]['arguments']}" if r["calls"] else "(empty)"
+            )
             lines.append(f"- {label}: {r['error'] and 'ERROR ' + r['error'] or shown.replace(chr(10), ' ')}")
         lines.append("")
     return "\n".join(lines)
@@ -183,7 +197,9 @@ def run(a: argparse.Namespace) -> int:
         examples = examples[: a.limit]
     if a.max_tokens:
         ec["max_tokens"] = a.max_tokens
-    client = make_client(a.base_url or ec.get("base_url") or llm["base_url"], llm.get("api_key", "local"), ec["timeout_s"])
+    client = make_client(
+        a.base_url or ec.get("base_url") or llm["base_url"], llm.get("api_key", "local"), ec["timeout_s"]
+    )
     print(f"evaluating {len(examples)} example(s): base={base_tag} tuned={tuned_tag}")
     base = evaluate(client, base_tag, examples, ec)
     tuned = evaluate(client, tuned_tag, examples, ec)
@@ -198,7 +214,9 @@ def run(a: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="finetune.eval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="finetune.eval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--backend", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--config")
     ap.add_argument("--base", help="Ollama tag of the base model")

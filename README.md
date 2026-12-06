@@ -480,3 +480,9 @@ The tests do not need Docker, the model or a microphone. The stress suites in `t
 ```sh
 uv run pytest -q -m stress tests/stress
 ```
+
+Lint (the rules are in `pyproject.toml` under `[tool.ruff]`):
+
+```sh
+uv run ruff check .
+```

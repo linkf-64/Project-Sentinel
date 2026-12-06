@@ -12,7 +12,10 @@ SCOPE = cd.Scope({
 
 
 def test_production_nmap_stays_shell():
-    assert cd.map_call("nmap_scan", "nmap -F www.x.example", SCOPE) == ("kali_shell", {"command": "nmap -F www.x.example"})
+    assert cd.map_call("nmap_scan", "nmap -F www.x.example", SCOPE) == (
+        "kali_shell",
+        {"command": "nmap -F www.x.example"},
+    )
     assert cd.map_call("nmap_scan", "nmap -p- -T3 10.0.0.5", SCOPE)[0] == "kali_shell"
 
 
@@ -30,7 +33,10 @@ def test_web_tools():
     assert cd.map_call("ffuf", "ffuf -w /w.txt -u https://www.x.example/api/FUZZ -mc 200,401", SCOPE) == \
         ("ffuf", {"target": "https://www.x.example/api", "wordlist": "/w.txt", "match_codes": "200,401"})
     assert cd.map_call("ffuf", "ffuf -w /w.txt -u https://www.x.example/FUZZ -e .php -ac", SCOPE)[0] == "kali_shell"
-    assert cd.map_call("ffuf", "ffuf -w /d.txt -u https://www.x.example/ -H 'Host: FUZZ.x.example'", SCOPE)[0] == "kali_shell"
+    assert (
+        cd.map_call("ffuf", "ffuf -w /d.txt -u https://www.x.example/ -H 'Host: FUZZ.x.example'", SCOPE)[0]
+        == "kali_shell"
+    )
     assert cd.map_call("nikto", "nikto -h www.x.example -port 443 -ssl", SCOPE) == ("nikto", {"target": "https://www.x.example"})
     assert cd.map_call("nikto", "nikto -h https://www.x.example -maxtime 120s", SCOPE)[1]["max_seconds"] == 120
     assert cd.map_call("nikto", "nikto -h https://www.x.example -Tuning 123", SCOPE)[0] == "kali_shell"

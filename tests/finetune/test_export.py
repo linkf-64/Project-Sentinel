@@ -31,7 +31,9 @@ def test_build_modelfile_from_base():
 def test_build_modelfile_fallback_has_chatml_and_stops():
     mf = export.build_modelfile("m.gguf", None, {"num_ctx": 2048})
     assert mf.startswith("FROM m.gguf\nTEMPLATE \"\"\"") and "<tool_call>" in mf and "{{ .Tools }}" not in mf
-    assert 'PARAMETER stop "<|im_start|>"' in mf and 'PARAMETER stop "<|im_end|>"' in mf and "PARAMETER num_ctx 2048" in mf
+    assert (
+        'PARAMETER stop "<|im_start|>"' in mf and 'PARAMETER stop "<|im_end|>"' in mf and "PARAMETER num_ctx 2048" in mf
+    )
 
 
 def test_build_modelfile_system_override():

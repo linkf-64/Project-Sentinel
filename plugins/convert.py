@@ -157,7 +157,7 @@ def jwt_decode(tok: str) -> str:
         notes.append("The signature part is empty.")
     for k in ("exp", "iat", "nbf"):
         if isinstance(payload.get(k), (int, float)):
-            payload[k] = f"{payload[k]} ({dt.datetime.fromtimestamp(payload[k], dt.timezone.utc):%Y-%m-%d %H:%M UTC})"
+            payload[k] = f"{payload[k]} ({dt.datetime.fromtimestamp(payload[k], dt.UTC):%Y-%m-%d %H:%M UTC})"
     return (f"Header: {json.dumps(header)}\nPayload: {json.dumps(payload, indent=1)}\n"
             f"Notes: {' '.join(notes) or 'none'}")
 

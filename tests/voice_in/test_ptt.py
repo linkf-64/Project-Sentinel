@@ -1,6 +1,4 @@
 import io
-import threading
-import time
 
 from voice.ptt import PTTServer, main, send
 
@@ -52,6 +50,7 @@ def test_terminal_fallback(tmp_path):
 
 def test_socket_path_prefers_run_user(monkeypatch, tmp_path):
     import os
+
     from voice import ptt
     run = tmp_path / "run-user"
     run.mkdir(mode=0o700)
@@ -64,7 +63,9 @@ def test_socket_path_prefers_run_user(monkeypatch, tmp_path):
 def test_socket_path_falls_back_to_xdg_runtime_dir(monkeypatch, tmp_path):
     from voice import ptt
     real = ptt.Path
-    monkeypatch.setattr(ptt, "Path", lambda p: real(tmp_path / "missing") if str(p).startswith("/run/user/") else real(p))
+    monkeypatch.setattr(
+        ptt, "Path", lambda p: real(tmp_path / "missing") if str(p).startswith("/run/user/") else real(p)
+    )
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
     assert ptt.socket_path() == str(xdg / "sentinel.sock")

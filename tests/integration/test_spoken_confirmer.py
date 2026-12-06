@@ -1,5 +1,7 @@
 import queue
+
 from rich.console import Console
+
 from voice.voice_loop import SpokenConfirmer
 
 

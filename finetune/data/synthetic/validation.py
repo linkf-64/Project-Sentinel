@@ -1,5 +1,9 @@
 """Checks for the synthetic dataset: CVSS scores, hash constants, record shape."""
-import hashlib, math, re, struct
+import hashlib
+import math
+import re
+import struct
+
 
 def roundup(x):
     i = round(x * 100000)
@@ -29,16 +33,20 @@ def md4(msg):  # pure-python MD4 for NTLM verification
     msg += b"\x80" + b"\x00" * ((55 - len(msg)) % 64) + struct.pack("<Q", ml)
     a, b, c, dd = 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476
     for off in range(0, len(msg), 64):
-        X = struct.unpack("<16I", msg[off:off + 64]); A, B, C, D = a, b, c, dd
+        X = struct.unpack("<16I", msg[off:off + 64])
+        A, B, C, D = a, b, c, dd
         for i, s in zip(range(16), [3, 7, 11, 19] * 4):
             k = i
-            A = rol((A + F(B, C, D) + X[k]) & 0xffffffff, s); A, B, C, D = D, A, B, C
+            A = rol((A + F(B, C, D) + X[k]) & 0xffffffff, s)
+            A, B, C, D = D, A, B, C
         for i, s in zip(range(16), [3, 5, 9, 13] * 4):
             k = (i % 4) * 4 + i // 4
-            A = rol((A + G(B, C, D) + X[k] + 0x5a827999) & 0xffffffff, s); A, B, C, D = D, A, B, C
+            A = rol((A + G(B, C, D) + X[k] + 0x5a827999) & 0xffffffff, s)
+            A, B, C, D = D, A, B, C
         for i, s in zip(range(16), [3, 9, 11, 15] * 4):
             k = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15][i]
-            A = rol((A + H(B, C, D) + X[k] + 0x6ed9eba1) & 0xffffffff, s); A, B, C, D = D, A, B, C
+            A = rol((A + H(B, C, D) + X[k] + 0x6ed9eba1) & 0xffffffff, s)
+            A, B, C, D = D, A, B, C
         a, b, c, dd = (a + A) & 0xffffffff, (b + B) & 0xffffffff, (c + C) & 0xffffffff, (dd + D) & 0xffffffff
     return struct.pack("<4I", a, b, c, dd).hex()
 
@@ -69,15 +77,21 @@ def validate(examples):
                 errors.append(f"{e['id']}: unverified vector {vec}")
     ids = set()
     for e in examples:
-        if e["id"] in ids: errors.append("dup id " + e["id"])
+        if e["id"] in ids:
+            errors.append("dup id " + e["id"])
         ids.add(e["id"])
         roles = [m["role"] for m in e["messages"]]
-        if roles[0] != "system" or roles[-1] != "assistant": errors.append(e["id"] + " role order")
+        if roles[0] != "system" or roles[-1] != "assistant":
+            errors.append(e["id"] + " role order")
         for i, r in enumerate(roles[1:]):
-            if r != ("user" if i % 2 == 0 else "assistant"): errors.append(e["id"] + " alternation")
+            if r != ("user" if i % 2 == 0 else "assistant"):
+                errors.append(e["id"] + " alternation")
         for m in e["messages"]:
-            if not m["content"].strip(): errors.append(e["id"] + " empty")
+            if not m["content"].strip():
+                errors.append(e["id"] + " empty")
             for ip in re.findall(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])", m["content"]):
-                if not ALLOWED_IP.match(ip): errors.append(f"{e['id']}: non-documentation IP {ip}")
-            if m["content"].count("```") % 2: errors.append(e["id"] + " unbalanced code fence")
+                if not ALLOWED_IP.match(ip):
+                    errors.append(f"{e['id']}: non-documentation IP {ip}")
+            if m["content"].count("```") % 2:
+                errors.append(e["id"] + " unbalanced code fence")
     return errors

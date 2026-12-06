@@ -58,7 +58,9 @@ def test_yaml_plugin_builds_schema_and_argv(tmp_path, monkeypatch):
     fn = t.schema["function"]
     assert t.name == "say" and fn["parameters"]["required"] == ["word"]
     seen = {}
-    monkeypatch.setattr(P, "run_process", lambda argv, timeout: seen.setdefault("argv", argv) and ProcResult(0, "hi x\n"))
+    monkeypatch.setattr(
+        P, "run_process", lambda argv, timeout: seen.setdefault("argv", argv) and ProcResult(0, "hi x\n")
+    )
     r = t.run(word="x; rm -rf /")
     assert r.ok and seen["argv"] == ["echo", "hi", "x; rm -rf /"]  # one argv item, optional left out
 
@@ -169,8 +171,9 @@ def test_disabled_and_missing_dir(tmp_path):
 
 
 def test_shipped_plugins_are_valid():
-    import yaml
     from pathlib import Path
+
+    import yaml
     root = Path(__file__).resolve().parents[2] / "plugins"
     for f in list(root.glob("*.yaml")) + list((root / "examples").glob("*.yaml")):
         P.validate_spec(yaml.safe_load(f.read_text()), f.name)

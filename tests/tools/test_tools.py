@@ -1,15 +1,17 @@
 import os
+import re
 import threading
 import time
 from pathlib import Path
 
 from tools import base
+from tools.exploitdb import SearchExploit
 from tools.files import ListDir, ReadFile, WriteFile
 from tools.nmap import NmapScan, parse_nmap_xml, summarize_nmap
+from tools.registry import build_tools
 from tools.scope import extract_host
 from tools.shell import HostShell, KaliShell
-from tools.registry import build_tools
-
+from tools.web import Ffuf, Nikto, Whatweb
 
 FX = Path(__file__).parent / "fixtures"
 NMAP_XML = (Path(__file__).parent / "nmap_fixture.xml").read_text()
@@ -143,8 +145,12 @@ def _proj_env(env):
         (root / d).mkdir(parents=True)
     (root / "tools" / "x.py").write_text("A = 1\nB = 2\n")
     (root / ".env").write_text("SECRET=1")
-    env.cfg["tools"]["files"] = {"read_dirs": [str(root)], "write_dirs": [str(root / "data/notes"), str(root / "reports")],
-                                 "confirm_write_dirs": [str(root)], "deny": [str(root / ".git"), str(root / "models")]}
+    env.cfg["tools"]["files"] = {
+        "read_dirs": [str(root)],
+        "write_dirs": [str(root / "data/notes"), str(root / "reports")],
+        "confirm_write_dirs": [str(root)],
+        "deny": [str(root / ".git"), str(root / "models")],
+    }
     return root
 
 
@@ -172,7 +178,7 @@ def test_project_writes_need_confirm(env):
     assert (root / ".env").read_text() == "SECRET=1"
     assert not env.mk(ReadFile).run(path=str(root / ".env")).ok
     assert env.mk(ReadFile).run(path=str(root / "tools/x.py")).ok
-    assert any(l["tool"] == "edit_file" and l["confirmed"] is True for l in env.audit_lines())
+    assert any(ln["tool"] == "edit_file" and ln["confirmed"] is True for ln in env.audit_lines())
 
 
 # ---- nmap
@@ -266,7 +272,6 @@ def test_other_tools_keep_hard_block(env):
 
 
 def test_abort_kills_in_container(monkeypatch):
-    import subprocess
     cfg = {"tools": {"kali": {"container": "kc"}}}
     argv = base.kali_argv(cfg, "sleep 100")
     assert argv[3] == "setsid" and argv.pidfile in argv[7] and argv[-1] == "sleep 100"
@@ -312,11 +317,6 @@ def test_web_targets_keep_url_form(env):
 
 
 # ---- compact output, real-container fixtures, failure semantics
-import re
-
-from tools.exploitdb import SearchExploit
-from tools.web import Ffuf, Nikto, Whatweb
-
 _MARKUP = re.compile(r"<\?xml|<nmaprun|<host|\{\s*\"|\"\s*:\s*[\[\{\"]|^\s*[\[\{]", re.M)
 
 

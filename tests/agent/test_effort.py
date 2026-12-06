@@ -14,7 +14,11 @@ def test_levels_from_real_config():
     assert high["llm"]["extra_body"]["reasoning_effort"] == "high"
     assert med["llm"]["extra_body"] == c["llm"]["extra_body"]
     assert low["llm"]["max_tokens"] < med["llm"]["max_tokens"] < high["llm"]["max_tokens"]
-    assert low["agent"]["quick"]["tool_rounds"] < med["agent"]["quick"]["tool_rounds"] < high["agent"]["quick"]["tool_rounds"]
+    assert (
+        low["agent"]["quick"]["tool_rounds"]
+        < med["agent"]["quick"]["tool_rounds"]
+        < high["agent"]["quick"]["tool_rounds"]
+    )
     assert high["agent"]["quick"]["max_think_chars"] == 0         # no thinking guard on high
     assert all(apply_effort(c, lv)["agent"]["effort_level"] == lv for lv in LEVELS)
 
@@ -34,7 +38,6 @@ def test_no_effort_section_is_harmless():
 
 # ---------------------------------------------------------------- auto
 def test_auto_keeps_medium_prompt_and_tools():
-    from agent.prompts import select_tools
     c = load_config()
     c["llm"]["model"] = "sentinel-ft"
     auto, med = apply_effort(c, "auto"), apply_effort(c, "medium")

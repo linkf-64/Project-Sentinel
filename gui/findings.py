@@ -84,13 +84,30 @@ def read_audit_record(path: str | Path, tool: str, args: dict | None = None, tai
     return fallback
 
 
-_NIKTO_SKIP = re.compile(r"^(Target (IP|Hostname|Port|Host)|Start Time|End Time|Server:|SSL Info|Platform|\d+ requests?:|\d+ host\(s\) tested)", re.I)
+_NIKTO_SKIP = re.compile(
+    r"^(Target (IP|Hostname|Port|Host)|Start Time|End Time|Server:|SSL Info|Platform"
+    r"|\d+ requests?:|\d+ host\(s\) tested)",
+    re.I,
+)
 
 
 def _sev_for(text: str) -> str:
     t = text.lower()
-    if any(k in t for k in ("directory indexing", "directory listing", "cve-", "osvdb", "backdoor", "default credentials",
-                            "default password", "remote code", "sql injection", "/admin")):
+    if any(
+        k in t
+        for k in (
+            "directory indexing",
+            "directory listing",
+            "cve-",
+            "osvdb",
+            "backdoor",
+            "default credentials",
+            "default password",
+            "remote code",
+            "sql injection",
+            "/admin",
+        )
+    ):
         return "Medium"
     return "Low"
 
@@ -111,9 +128,14 @@ def _parse(tool: str, out: str, args: dict) -> list[dict]:
         if ports:
             names = ", ".join(f"{p} {s}" for p, _proto, s, _rest in ports[:8])
             where = f" on {host}" if host else ""
-            res.append({"sev": "Info", "text": f"{len(ports)} open port{'s' if len(ports) != 1 else ''}{where}: {names}",
-                        "chip": f"{len(ports)} open ports"})
-        for p, proto, s, rest in ports[:6]:
+            res.append(
+                {
+                    "sev": "Info",
+                    "text": f"{len(ports)} open port{'s' if len(ports) != 1 else ''}{where}: {names}",
+                    "chip": f"{len(ports)} open ports",
+                }
+            )
+        for p, proto, s, _rest in ports[:6]:
             res.append({"sev": "Info", "text": "", "chip": f"{p}/{proto} {s}", "chip_only": True})
         return res
     if tool == "nikto":
@@ -134,7 +156,9 @@ def _parse(tool: str, out: str, args: dict) -> list[dict]:
         return [{"sev": "Info", "text": f"Found /{h.lstrip('/')} (HTTP {code})", "chip": f"/{h.lstrip('/')} {code}"}
                 for h, code in hits[:12]]
     if tool == "searchsploit":
-        rows = [r.split("|")[0].strip() for r in out.splitlines() if "|" in r and not r.startswith(("-", " Exploit Title"))]
+        rows = [
+            r.split("|")[0].strip() for r in out.splitlines() if "|" in r and not r.startswith(("-", " Exploit Title"))
+        ]
         rows = [r for r in rows if r and not r.lower().startswith("exploit title")]
         return [{"sev": "Medium", "text": f"Exploit-DB: {r}", "chip": r[:28]} for r in rows[:8]]
     if tool == "whatweb":
