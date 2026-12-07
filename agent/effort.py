@@ -21,7 +21,7 @@ import copy
 import re
 from typing import Any
 
-from llm.client import NO_THINK_BODY, THINK_ON
+from llm.thinking import with_think
 
 LEVELS = ("auto", "low", "medium", "high")
 LABELS = {"auto": "Auto", "low": "Low", "medium": "Medium", "high": "High"}
@@ -33,6 +33,11 @@ def default_effort(cfg: dict[str, Any]) -> str:
     return lvl if lvl in LEVELS else "medium"
 
 
+def level_overrides(cfg: dict[str, Any], level: str) -> dict[str, Any]:
+    """agent.effort.levels.<level> from the config ({} when it is not set)."""
+    return ((cfg.get("agent", {}).get("effort") or {}).get("levels") or {}).get(level) or {}
+
+
 def apply_effort(cfg: dict[str, Any], level: str | None) -> dict[str, Any]:
     """Return a copy of cfg with the overrides of `level` applied (unknown/None = default level)."""
     level = level if level in LEVELS else default_effort(cfg)
@@ -41,7 +46,7 @@ def apply_effort(cfg: dict[str, Any], level: str | None) -> dict[str, Any]:
     a["effort_level"] = level
     if level == "auto":  # medium prompt and tools; the level changes per question (turn_profile)
         return out
-    o = ((a.get("effort") or {}).get("levels") or {}).get(level) or {}
+    o = level_overrides(out, level)
     q = a.setdefault("quick", {})
     if o.get("skill_file"):
         q["enabled"] = True
@@ -62,8 +67,7 @@ def apply_effort(cfg: dict[str, Any], level: str | None) -> dict[str, Any]:
         cur = mc.get("tools", "all")
         mc["tools"] = list(allow) if cur == "all" else [t for t in cur if t in set(allow)]
     if "think" in o:
-        body = {k: v for k, v in (llm.get("extra_body") or {}).items() if k not in ("think", "reasoning_effort")}
-        llm["extra_body"] = {**body, **(THINK_ON if o["think"] else NO_THINK_BODY)}
+        llm["extra_body"] = with_think(llm.get("extra_body"), o["think"])
     return out
 
 
@@ -118,7 +122,7 @@ NOTES = {
 def turn_profile(cfg: dict[str, Any], level: str) -> dict[str, Any]:
     """Per-request settings for one question at `level` (auto mode). Keys: level, think,
     max_tokens, tool_rounds, max_steps, max_think_chars, note. Skill text and tools never change."""
-    o = ((cfg.get("agent", {}).get("effort") or {}).get("levels") or {}).get(level) or {}
+    o = level_overrides(cfg, level)
     p: dict[str, Any] = {"level": level}
     for key in ("think", "max_tokens", "tool_rounds", "max_steps", "max_think_chars"):
         if key in o:

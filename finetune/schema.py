@@ -25,6 +25,17 @@ def sentinel_tools() -> dict[str, dict]:
     return {**builtin_schemas(), SearchNotesTool.schema["function"]["name"]: SearchNotesTool.schema}
 
 
+def tool_list() -> list[dict]:
+    """Every tool schema from `sentinel_tools`, sorted by name."""
+    reg = sentinel_tools()
+    return [reg[k] for k in sorted(reg)]
+
+
+def role_text(ex: dict, role: str) -> str:
+    """Contents of every `role` message in an example, joined by newlines."""
+    return "\n".join(m.get("content") or "" for m in ex.get("messages", []) if m.get("role") == role)
+
+
 @dataclass
 class Report:
     errors: list[str] = field(default_factory=list)
@@ -33,6 +44,10 @@ class Report:
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    def error_lines(self, limit: int = 10) -> str:
+        """First `limit` errors, one per indented line (for CLI error messages)."""
+        return "\n  " + "\n  ".join(self.errors[:limit])
 
 
 def _check_tool_def(t: Any, where: str, rep: Report) -> str | None:
@@ -241,6 +256,14 @@ def write_jsonl(path: Path, rows: Iterable[dict]) -> None:
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def validate_rows(rows: Iterable[dict], label: str = "row") -> Report:
+    """Validate examples in memory; error prefixes are '<label> <n>: '."""
+    rep = Report()
+    for i, ex in enumerate(rows, 1):
+        validate_example(ex, rep, prefix=f"{label} {i}: ")
+    return rep
 
 
 def validate_file(path: Path) -> tuple[Report, int]:

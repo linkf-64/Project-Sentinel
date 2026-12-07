@@ -21,6 +21,10 @@ log = logging.getLogger(__name__)
 LISTEN_FAILED: Any = ("", -1.0)  # sentinel queue item; compared by identity
 
 
+def _since(t: float | None, t0: float) -> str:
+    return f"{t - t0:.2f}s" if t else "n/a"
+
+
 class SpokenConfirmer:
     """Speaks the request inside the current reply stream and waits for the next utterance.
 
@@ -114,11 +118,8 @@ def run_voice_loop(cfg: dict[str, Any], session_id: str | None, Session, console
 
             speak_turn(tts, turn, ack=True)
             lt = tts.last_timing
-            def since(t: float | None, t_heard: float = t_heard) -> str:
-                return f"{t - t_heard:.2f}s" if t else "n/a"
-
-            console.print(f"\n[dim]after transcription: first sound {since(lt.get('first_audio'))}, "
-                          f"answer {since(lt.get('first_answer_audio'))}[/dim]")
+            console.print(f"\n[dim]after transcription: first sound {_since(lt.get('first_audio'), t_heard)}, "
+                          f"answer {_since(lt.get('first_answer_audio'), t_heard)}[/dim]")
     except KeyboardInterrupt:
         console.print("\n[dim]bye[/dim]")
     finally:

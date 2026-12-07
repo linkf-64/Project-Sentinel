@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-ALL_MODES = ["regular", "kali"]  # a model choice without "modes" works in every mode
+from core.config import MODES
 
 
 def norm_model(name: str) -> str:
@@ -22,12 +22,17 @@ def ollama_root(cfg: dict) -> str:
 
 
 # ------------------------------------------------------------------ llm.choices
+def _works_in(choice: dict, mode: str) -> bool:
+    """A model choice without "modes" works in every mode."""
+    return mode in (choice.get("modes") or MODES)
+
+
 def allowed_models(cfg: dict, mode: str) -> list[str] | None:
     """Model names from llm.choices that work in `mode`, or None when the config has no choices (all allowed)."""
     choices = cfg["llm"].get("choices") or []
     if not choices:
         return None
-    return [c["name"] for c in choices if mode in (c.get("modes") or ALL_MODES)]
+    return [c["name"] for c in choices if _works_in(c, mode)]
 
 
 def model_choices(cfg: dict, mode: str, installed: list[str] | None = None) -> list[dict]:
@@ -40,7 +45,7 @@ def model_choices(cfg: dict, mode: str, installed: list[str] | None = None) -> l
         return [{"label": n, "name": n, "allowed": True, "installed": True} for n in names]
     have = None if installed is None else {norm_model(n) for n in installed}
     return [{"label": c.get("label") or c["name"], "name": c["name"],
-             "allowed": mode in (c.get("modes") or ALL_MODES),
+             "allowed": _works_in(c, mode),
              "installed": have is None or norm_model(c["name"]) in have} for c in ch]
 
 

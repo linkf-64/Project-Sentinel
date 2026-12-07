@@ -56,13 +56,14 @@ def to_mono_float32(audio: np.ndarray) -> np.ndarray:
     return a
 
 
-def resolve_device(device: str, compute_type: str) -> tuple[str, str]:
+def resolve_device(device: str | None, compute_type: str | None) -> tuple[str, str]:
     if device in (None, "auto"):
         try:
             import ctranslate2
 
             device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
-        except Exception:
+        except Exception:  # noqa: BLE001 - no ctranslate2 or no CUDA driver: run on the CPU
+            log.debug("CUDA probe failed; using the CPU", exc_info=True)
             device = "cpu"
     if compute_type in (None, "auto"):
         compute_type = "float16" if device == "cuda" else "int8"

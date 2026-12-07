@@ -39,9 +39,11 @@ import yaml
 from core.config import ROOT
 from core.interfaces import ToolResult
 
-from .base import BaseTool, Plan, ToolError, is_destructive, is_exploit, kali_argv, netscan, run_process, schema
-from .cmdscan import NET_PROGS, is_net_prog, unwrap
+from .base import BaseTool, Plan, ToolError, run_process, schema
+from .cmdrisk import is_destructive, is_exploit
+from .cmdscan import NET_PROGS, is_net_prog, scan_command, unwrap
 from .cmdscan import base as _base
+from .kali_box import kali_argv
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
@@ -233,12 +235,12 @@ class CommandPlugin(BaseTool):
         targets = [vals[p] for p, ps in params.items() if ps.get("target") and vals.get(p)]
         shown = shlex.join(argv)
         confirm = ""
-        fixed = [w for w in argv]
-        if is_net_prog(fixed[unwrap(fixed)] if unwrap(fixed) < len(fixed) else ""):
+        i = unwrap(argv)
+        if i < len(argv) and is_net_prog(argv[i]):
             # a network program: every parameter value can reach it, flagged `target` or not
-            found, unchecked = netscan(shown)
+            found, info = scan_command(shown)
             targets += [t for t in found if t not in targets]
-            if unchecked and not any(ps.get("target") for ps in params.values()):
+            if info.unchecked and not any(ps.get("target") for ps in params.values()):
                 confirm = ("Sentinel could not check every target of this plugin command against scope.yaml:\n  "
                            + shown)
         run_argv = kali_argv(self.cfg, shown) if act["run_on"] == "kali" else argv
@@ -248,6 +250,7 @@ class CommandPlugin(BaseTool):
                     confirm=confirm)
 
     _max_lines = 0
+
     def run(self, **kw):
         if self.spec.get("confirm"):
             try:

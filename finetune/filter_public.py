@@ -28,21 +28,13 @@ from collections import Counter
 from pathlib import Path
 
 from . import cfg as ftcfg
-from .schema import Report, validate_example, write_jsonl
+from .schema import role_text, validate_rows, write_jsonl
 from .secrets import find_secrets
 
 LICENSE = "Apache-2.0 (PentesterFlow/OffsecCyber)"
 DATASET_URL = "https://huggingface.co/datasets/PentesterFlow/OffsecCyber"
 PORTSWIGGER_URL = re.compile(r"^https://portswigger\.net/web-security/")
 END_OK = re.compile(r"[.!?)`\]\"'*:]\s*$")
-
-
-def _assistant(ex: dict) -> str:
-    return "\n".join(m.get("content") or "" for m in ex.get("messages", []) if m.get("role") == "assistant")
-
-
-def _user(ex: dict) -> str:
-    return "\n".join(m.get("content") or "" for m in ex.get("messages", []) if m.get("role") == "user")
 
 
 def _ascii_ratio(text: str) -> float:
@@ -57,14 +49,14 @@ def _common_checks(ex: dict, max_chars: int) -> str | None:
     roles = [m.get("role") for m in msgs]
     if "user" not in roles or "assistant" not in roles:
         return "missing user or assistant turn"
-    ans = _assistant(ex)
+    ans = role_text(ex, "assistant")
     if len(ans) > max_chars:
         return "answer too long"
     if not END_OK.search(ans):
         return "answer looks cut off"
-    if _ascii_ratio(ans + _user(ex)) < 0.97:
+    if _ascii_ratio(ans + role_text(ex, "user")) < 0.97:
         return "not plain English text"
-    if find_secrets(ans + "\n" + _user(ex)):
+    if find_secrets(ans + "\n" + role_text(ex, "user")):
         return "possible secret"
     return None
 
@@ -73,7 +65,7 @@ def check_portswigger(ex: dict, max_chars: int) -> str | None:
     meta = ex.get("metadata") or {}
     if not PORTSWIGGER_URL.match(str(meta.get("lab_url") or "")):
         return "no official PortSwigger lab URL"
-    ans = _assistant(ex)
+    ans = role_text(ex, "assistant")
     if "## Solution steps" not in ans:
         return "no solution steps section"
     steps = re.findall(r"^\s*\d+\.\s+\S", ans, flags=re.M)
@@ -88,7 +80,7 @@ def check_h1(ex: dict, max_chars: int, min_quality: int) -> str | None:
         return "negative or paraphrased report"
     if int(meta.get("quality_score") or 0) < min_quality:
         return "quality score below threshold"
-    ans = _assistant(ex)
+    ans = role_text(ex, "assistant")
     m = re.search(r"\*\*Impact Assessment:\*\*\s*(.+?)(?:\n\*\*|\Z)", ans, flags=re.S)
     if not m or len(m.group(1).strip()) < 120:
         return "impact text missing or too short"
@@ -110,7 +102,7 @@ def to_example(ex: dict, source: str) -> dict:
 
 
 def _key(ex: dict) -> str:
-    return hashlib.sha256(_user(ex).strip().lower().encode()).hexdigest()
+    return hashlib.sha256(role_text(ex, "user").strip().lower().encode()).hexdigest()
 
 
 def run(a: argparse.Namespace) -> int:
@@ -156,11 +148,9 @@ def run(a: argparse.Namespace) -> int:
         to_example(e, "h1") for e in h1
     ]
 
-    rep = Report()
-    for i, ex in enumerate(rows, 1):
-        validate_example(ex, rep, prefix=f"row {i}: ")
+    rep = validate_rows(rows)
     if rep.errors:
-        print("error: filtered rows fail schema validation:\n  " + "\n  ".join(rep.errors[:10]), file=sys.stderr)
+        print("error: filtered rows fail schema validation:" + rep.error_lines(), file=sys.stderr)
         return 1
 
     write_jsonl(out, rows)
@@ -172,8 +162,9 @@ def run(a: argparse.Namespace) -> int:
         parts = [f"# Review sample: {out.name}", "", f"{min(a.review_count, len(rows))} of {len(rows)} rows. "
                  "Read these before training. Delete bad rows from the JSONL.", ""]
         for n, ex in enumerate(rows[::step][: a.review_count], 1):
-            parts += [f"## {n}. {ex['_source']}  ({ex['_source_url']})", "", "**User:**", "", _user(ex)[:800], "",
-                      "**Assistant:**", "", _assistant(ex)[:1500], "", "---", ""]
+            parts += [f"## {n}. {ex['_source']}  ({ex['_source_url']})", "",
+                      "**User:**", "", role_text(ex, "user")[:800], "",
+                      "**Assistant:**", "", role_text(ex, "assistant")[:1500], "", "---", ""]
         review.write_text("\n".join(parts), encoding="utf-8")
 
     print(f"read {total} rows ({bad_json} bad JSON)")

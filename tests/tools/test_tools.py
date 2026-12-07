@@ -273,7 +273,8 @@ def test_other_tools_keep_hard_block(env):
 
 def test_abort_kills_in_container(monkeypatch):
     cfg = {"tools": {"kali": {"container": "kc"}}}
-    argv = base.kali_argv(cfg, "sleep 100")
+    from tools.kali_box import kali_argv
+    argv = kali_argv(cfg, "sleep 100")
     assert argv[3] == "setsid" and argv.pidfile in argv[7] and argv[-1] == "sleep 100"
     issued = []
     monkeypatch.setattr(base.subprocess, "run", lambda a, **k: issued.append(a))

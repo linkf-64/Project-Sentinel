@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from . import cfg as ftcfg
-from .schema import Report, sentinel_tools, validate_example, write_jsonl
+from .schema import tool_list, validate_rows, write_jsonl
 
 NET_TOOLS = {"nmap_scan", "whatweb", "ffuf", "nikto", "searchsploit"}
 WEB_PORTS = {80, 443, 3000, 8000, 8080, 8180, 8443, 8888}
@@ -302,8 +302,7 @@ def run(a: argparse.Namespace) -> int:
         return 1
     ft = ftcfg.load_ft_config()
     system = ftcfg.resolve(ft["convert"]["system_prompt_file"]).read_text(encoding="utf-8").strip()
-    reg = sentinel_tools()
-    tools = [reg[k] for k in sorted(reg)]
+    tools = tool_list()
     rp = Replayer(ftcfg.load_root_config())
 
     rows, kinds, seen, skipped = [], {"multistep": 0, "blocked": 0}, set(), 0
@@ -324,11 +323,9 @@ def run(a: argparse.Namespace) -> int:
     if not rows:
         print("No usable records. Run some lab scans first (uv run python -m scripts.lab_batch).")
         return 0
-    rep = Report()
-    for i, ex in enumerate(rows, 1):
-        validate_example(ex, rep, prefix=f"row {i}: ")
+    rep = validate_rows(rows)
     if rep.errors:
-        print("error: generated rows fail validation:\n  " + "\n  ".join(rep.errors[:10]), file=sys.stderr)
+        print("error: generated rows fail validation:" + rep.error_lines(), file=sys.stderr)
         return 1
 
     out = Path(a.output)

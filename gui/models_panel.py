@@ -7,9 +7,10 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from gui.chat import Bubble
 from gui.popups import ModelPicker
+from gui.sessions_panel import SessionRow
 from gui.style import MODE_HELP, MODE_LABELS, MODEL_BLURBS, build_qss, mode_label, set_wordmark
 from gui.theme import ModelSwitchOverlay, logo_pixmap, theme_for
-from gui.widgets import SessionRow, dot_icon
+from gui.widgets import dot_icon
 
 
 class ModelsMixin:
@@ -191,13 +192,12 @@ class ModelsMixin:
                 return
 
         def done(ok: bool, msg: str) -> None:
-            def ui() -> None:
-                if ok:
-                    self._kali = ""
-                self.report(ok, msg)
-                self.update_status()
-            self.bridge.call.emit(ui)
-        self.engine.shutdown_vm(done)
+            if ok:
+                self._kali = ""
+            self.notify(msg, error=not ok)
+            self.update_status()
+
+        self.engine.shutdown_vm(self.in_ui(done))
 
     def start_kali(self) -> None:
         """Kali mode: start the Kali box (and lab targets, per tools.kali.autostart) in the background."""
@@ -206,15 +206,10 @@ class ModelsMixin:
         self._kali = "starting"
         self.update_status()
 
-        def status(msg: str) -> None:
-            self.bridge.call.emit(lambda: self.notify(msg))
-
         def done(ok: bool, msg: str) -> None:
-            def ui() -> None:
-                self._kali = "ready" if ok else "failed"
-                self.report(ok, msg)
-                self.update_status()
-            self.bridge.call.emit(ui)
+            self._kali = "ready" if ok else "failed"
+            self.notify(msg, error=not ok)
+            self.update_status()
 
-        self.engine.ensure_kali(status, done)
+        self.engine.ensure_kali(self.in_ui(self.notify), self.in_ui(done))
 

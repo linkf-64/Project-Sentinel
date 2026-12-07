@@ -1,15 +1,17 @@
-"""Chat list: hover sidebar, rail, search, pin, rename, delete, export and open."""
+"""Chat list: the chat row widget, hover sidebar, rail, search, pin, rename, delete, export and open."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import QEasingCurve, QRect, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QCursor
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QListWidgetItem,
     QMenu,
@@ -19,11 +21,154 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import ROOT
-from gui.anim import flash_item, slide_geometry
+from gui.anim import fade_in, flash_item, mix_color, slide_geometry
 from gui.state import date_group
-from gui.style import ACCENT, MODE_LABELS, MUTED
+from gui.style import MODE_LABELS, MUTED
 from gui.theme import theme_for
-from gui.widgets import SessionRow, dot_icon, icon, plain_tip
+from gui.widgets import ElidedLabel, Spinner, dot_icon, hbox, icon, plain_tip, repolish, set_checked_quietly, vbox
+
+
+def clean_title(text: str | None) -> str:
+    """A chat title on one line: markdown marks and line breaks removed."""
+    t = re.sub(r"[`*_#>~|\[\]]+", "", text or "")
+    t = " ".join(t.split())
+    return t or "Untitled chat"
+
+
+class SessionRow(QWidget):
+    """One chat in the list: a dot in the colour of the model it used (spinner while a reply runs), the title,
+    and pin / more buttons that show on hover. An optional group label (Pinned, Today, ...) sits above it.
+    Clicks outside the buttons fall through to the list, so selection, Ctrl/Shift+click and opening still work."""
+
+    pin_clicked = Signal()
+    more_clicked = Signal(QWidget)
+    HEIGHT, HEADER = 36, 32
+    COLORS = {"hover": "#1c1c20", "sel": "#000000", "accent": "#ffffff"}  # set from the theme by the window
+
+    def __init__(self, title: str, header: str = "", color: str | None = None, pinned: bool = False,
+                 running: bool = False, tip: str = "") -> None:
+        super().__init__()
+        self.setObjectName("sessRow")
+        lay = vbox(self, spacing=0)
+        if header:
+            h = QLabel(header)
+            h.setObjectName("sessGroup")
+            h.setContentsMargins(10, 12, 0, 4)
+            lay.addWidget(h)
+        self.pill = QFrame()
+        self.pill.setObjectName("sessPill")
+        self.pill.setFixedHeight(self.HEIGHT - 4)
+        hl = hbox(self.pill, (10, 0, 4, 0), 8)
+        if running:  # a reply is being written in this chat
+            spin = Spinner(color or "#a0a0a8", 12)
+            spin.setToolTip("Sentinel is replying")
+            hl.addWidget(spin, 0, Qt.AlignVCenter)
+        self.title = ElidedLabel(clean_title(title))
+        self.title.setObjectName("sessTitle")
+        self.title.setToolTip(plain_tip(tip) if tip else "")
+        hl.addWidget(self.title, 1)
+        self.pin_btn = QToolButton()
+        self.pin_btn.setObjectName("rowBtn")
+        self.pin_btn.setProperty("on", pinned)
+        self.pin_btn.setToolTip("Unpin" if pinned else "Pin to top")
+        self.pin_btn.setIcon(icon("pin", "#f2f2f2" if pinned else "#a0a0a8", size=16))
+        self.pin_btn.clicked.connect(self.pin_clicked.emit)
+        hl.addWidget(self.pin_btn)
+        self.more_btn = QToolButton()
+        self.more_btn.setObjectName("rowBtn")
+        self.more_btn.setToolTip("More actions")
+        self.more_btn.setIcon(icon("more", "#a0a0a8", size=16))
+        self.more_btn.clicked.connect(lambda: self.more_clicked.emit(self.more_btn))
+        hl.addWidget(self.more_btn)
+        lay.addWidget(self.pill)
+        self.pinned, self._hover, self._sel = pinned, False, False
+        self._t, self._flash = 0.0, 0.0  # hover amount and "new chat" flash, 0..1
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._set_t)
+        self._flash_anim = QVariantAnimation(self)
+        self._flash_anim.setDuration(1100)
+        self._flash_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._flash_anim.valueChanged.connect(self._set_flash)
+        self._show_actions()
+        self._paint_bg()
+
+    # ---- motion
+    def _set_t(self, v) -> None:
+        self._t = float(v)
+        self._paint_bg()
+
+    def _set_flash(self, v) -> None:
+        self._flash = float(v)
+        self._paint_bg()
+
+    def _paint_bg(self) -> None:
+        """Background of the row: eased hover tint, the selected colour, plus a fading accent flash."""
+        sel, hov, acc = (QColor(self.COLORS[k]) for k in ("sel", "hover", "accent"))
+        if self._sel:
+            c, a = sel, 255
+        else:
+            c, a = hov, int(255 * self._t)
+        if self._flash > 0:
+            f = 0.35 * self._flash
+            c = mix_color(c, acc, f)
+            a = max(a, int(255 * f * 2))
+        self.pill.setStyleSheet(f"QFrame#sessPill {{ background: rgba({c.red()},{c.green()},{c.blue()},{a}); }}")
+
+    def animate_in(self, delay: int = 0) -> None:
+        """Fade in while sliding a few pixels from the left (staggered by the caller)."""
+        fade_in(self, dur=260, delay=delay)
+        lay = self.layout()
+        lay.setContentsMargins(14, 0, 0, 0)
+        slide = QVariantAnimation(self)
+        slide.setDuration(300)
+        slide.setStartValue(14)
+        slide.setEndValue(0)
+        slide.setEasingCurve(QEasingCurve.OutCubic)
+        slide.valueChanged.connect(lambda v: lay.setContentsMargins(int(v), 0, 0, 0))
+        QTimer.singleShot(max(0, delay), slide.start)
+
+    def flash(self) -> None:
+        """A soft accent glow that fades out: this chat was just created."""
+        self._flash_anim.stop()
+        self._flash_anim.setStartValue(1.0)
+        self._flash_anim.setEndValue(0.0)
+        self._flash_anim.start()
+
+    def row_height(self) -> int:
+        return self.HEIGHT + (self.HEADER if self.layout().count() > 1 else 0)
+
+    def _show_actions(self) -> None:
+        self.pin_btn.setVisible(self._hover or self.pinned)
+        self.more_btn.setVisible(self._hover)
+
+    def _restyle(self) -> None:
+        self.pill.setProperty("hover", self._hover)
+        self.pill.setProperty("sel", self._sel)
+        repolish(self.pill)
+        repolish(self.title)
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._t)
+        self._hover_anim.setEndValue(1.0 if self._hover else 0.0)
+        self._hover_anim.start()
+        self._paint_bg()
+
+    def set_selected(self, on: bool) -> None:
+        self._sel = on
+        self._restyle()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self._hover = True
+        self._show_actions()
+        self._restyle()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self._hover = False
+        self._show_actions()
+        self._restyle()
+        super().leaveEvent(ev)
 
 
 class SessionsMixin:
@@ -44,9 +189,7 @@ class SessionsMixin:
         self.rail.show()
         self.rail.raise_()
         self.shell.lay.setContentsMargins(self.rail.width(), 0, 0, 0)
-        self.side_btn.blockSignals(True)
-        self.side_btn.setChecked(True)
-        self.side_btn.blockSignals(False)
+        set_checked_quietly(self.side_btn, True)
 
     def expand_side(self) -> None:
         if self.side_btn.isChecked():
@@ -194,7 +337,7 @@ class SessionsMixin:
         self._chat_filter = key
         for k, b in self.filter_btns.items():
             b.setChecked(k == key)
-        accent = (self._theme or {}).get("accent", ACCENT)
+        accent = self.accent()
         self.filter_action.setIcon(icon("filter", accent if key != "all" else MUTED, size=16))
         self.search.setPlaceholderText({"all": "Search", "kali": "Search Kali chats",
                                         "regular": "Search Regular chats"}[key])
@@ -244,10 +387,7 @@ class SessionsMixin:
             return
         if not self.attempt("", self.engine.new_session)[0]:
             return
-        self.chat.clear()
-        self.kali_panel.clear_session()
-        self._runs.clear()
-        self._assistant = None
+        self._clear_chat_view()
         self.show_welcome(True)
         self.refresh_sessions()
         self.update_status()
@@ -255,6 +395,13 @@ class SessionsMixin:
         if it is not None:
             flash_item(self.sessions, it)  # highlight the just-created chat
         self.input.setFocus()
+
+    def _clear_chat_view(self) -> None:
+        """Empty the chat column and the Kali panel for another chat."""
+        self.chat.clear()
+        self.kali_panel.clear_session()
+        self._runs.clear()
+        self._assistant = None
 
     def selected_items(self) -> list[QListWidgetItem]:
         items = self.sessions.selectedItems()
@@ -358,10 +505,7 @@ class SessionsMixin:
                                                                  self.engine.load_messages(sid))[1])
         if not ok:
             return
-        self.chat.clear()
-        self.kali_panel.clear_session()
-        self._runs.clear()
-        self._assistant = None
+        self._clear_chat_view()
         self.show_welcome(False)
         self.show_sidebar(False)
         n = len(msgs)

@@ -5,11 +5,12 @@ finishes (or stop() is called); sentence N+1 is synthesized while N plays.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,18 +45,36 @@ def _put(q: queue.Queue, item: Any, stop: threading.Event) -> bool:
     return False
 
 
+def _put_all(q: queue.Queue, items: Iterable[Any], stop: threading.Event) -> bool:
+    """_put() each item in order. False as soon as `stop` ends one."""
+    return all(_put(q, item, stop) for item in items)
+
+
+def _items(q: queue.Queue, stop: threading.Event) -> Iterator[Any]:
+    """Items from `q` until _END arrives or `stop` is set."""
+    while not stop.is_set():
+        try:
+            item = q.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        if item is _END:
+            return
+        yield item
+
+
 class _BaseTTS:
     """Engine-agnostic pipeline. Subclasses implement _synth()."""
 
     def __init__(self, cfg: dict | None = None, sink: AudioSink | None = None):
         self.cfg = cfg or {}
-        self.tts_cfg: dict = self.cfg.get("voice", {}).get("tts", {})
+        v = self.cfg.get("voice", {})
+        self.tts_cfg: dict = v.get("tts", {})
         self.speed = float(self.tts_cfg.get("speed", 1.0))
         self.sink: AudioSink = sink or SoundDeviceSink(self.tts_cfg.get("output_device"))
         self._session: _Session | None = None
         self._lock = threading.Lock()
         self.last_timing: dict[str, float | None] = {}
-        a = self.cfg.get("voice", {}).get("ack", {})
+        a = v.get("ack", {})
         self.ack_enabled = bool(a.get("enabled", False))
         self.ack_phrases: list[str] = list(a.get("phrases") or [])
         self._acks: list[list[tuple[np.ndarray, int]]] = []
@@ -133,11 +152,9 @@ class _BaseTTS:
         except Exception:
             log.exception("sink.abort failed")
         for q in (s.sent_q, s.audio_q):
-            try:
+            with contextlib.suppress(queue.Empty):
                 while True:
                     q.get_nowait()
-            except queue.Empty:
-                pass
         s.done.set()
         for th in list(s.threads):
             if th is not threading.current_thread() and th.is_alive():
@@ -152,18 +169,13 @@ class _BaseTTS:
                     return
                 if s.t_first_token is None:
                     s.t_first_token = time.monotonic()
-                for sent in sp.feed(tok):
-                    if not _put(s.sent_q, sent, s.stop):
-                        return
-            for sent in sp.flush():
-                if not _put(s.sent_q, sent, s.stop):
+                if not _put_all(s.sent_q, sp.feed(tok), s.stop):
                     return
+            _put_all(s.sent_q, sp.flush(), s.stop)
         except Exception:
             log.exception("TTS feed thread failed")
             try:
-                for sent in sp.flush():
-                    if not _put(s.sent_q, sent, s.stop):
-                        return
+                _put_all(s.sent_q, sp.flush(), s.stop)
             except Exception:  # noqa: BLE001
                 log.exception("TTS feed flush failed")
         finally:
@@ -171,13 +183,7 @@ class _BaseTTS:
 
     def _synth_worker(self, s: _Session) -> None:
         try:
-            while not s.stop.is_set():
-                try:
-                    sent = s.sent_q.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                if sent is _END:
-                    break
+            for sent in _items(s.sent_q, s.stop):
                 try:
                     for audio, sr in self._synth(sent):
                         if s.stop.is_set() or not _put(s.audio_q, (audio, sr, False), s.stop):
@@ -191,14 +197,7 @@ class _BaseTTS:
 
     def _play_worker(self, s: _Session) -> None:
         try:
-            while not s.stop.is_set():
-                try:
-                    item = s.audio_q.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                if item is _END:
-                    break
-                audio, sr, is_ack = item
+            for audio, sr, is_ack in _items(s.audio_q, s.stop):
                 now = time.monotonic()
                 if s.t_first_audio is None:
                     s.t_first_audio = now

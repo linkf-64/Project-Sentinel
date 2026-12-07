@@ -17,19 +17,13 @@ log = logging.getLogger(__name__)
 
 
 def _norm(t: str) -> str:
-    return re.sub(r"[^a-z ]", "", t.lower().replace("-", " ")).strip()
+    """Lower-case letters only, single spaces ("Sentinel, stop!" -> "sentinel stop")."""
+    return " ".join(re.sub(r"[^a-z ]", "", t.lower().replace("-", " ")).split())
 
 
 def is_stop_phrase(text: str, phrases: list[str]) -> bool:
-    t = " ".join(_norm(text).split())
-    if not t:
-        return False
-    t = f" {t} "
-    for p in phrases:
-        n = " ".join(_norm(str(p)).split())
-        if n and f" {n} " in t:
-            return True
-    return False
+    t = f" {_norm(text)} "
+    return any((n := _norm(str(p))) and f" {n} " in t for p in phrases)
 
 
 class Listener:

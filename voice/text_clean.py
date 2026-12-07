@@ -25,6 +25,36 @@ _TERM_RE = re.compile(r"[.!?]+[\"')\]*]*(?=\s)|\n")
 _CLAUSE_RE = re.compile(r"[,;:\u2014\u2013](?=\s)|\s-\s")
 _LIST_NUM_RE = re.compile(r"^[\s>*#|-]*\d{1,3}[.)]$")
 _LAST_WORD_RE = re.compile(r"([A-Za-z][A-Za-z.]*)\.$")
+_INITIAL_RE = re.compile(r"(?:^|\s)[A-Z]\.$")
+_TABLE_RULE_RE = re.compile(r"[|\s:\-+=]+")
+_HR_RE = re.compile(r"([-*_=])\1{2,}")
+_SPEAKABLE_RE = re.compile(r"[^\W_]")
+
+
+def _unbold_underscores(m: re.Match[str]) -> str:
+    """__bold__ -> bold, but a single identifier such as __init__ stays."""
+    return m.group(0) if re.fullmatch(r"\w+", m.group(1)) else m.group(1)
+
+
+# Inline rewrites applied to the joined text, in this order.
+_INLINE_SUBS = [(re.compile(p), r) for p, r in (
+    (r"!\[([^\]]*)\]\([^)]*\)", r"\1"),                                  # images -> alt
+    (r"\[([^\]]+)\]\([^)]*\)", r"\1"),                                    # links -> text
+    (r"`+", ""),
+    (r"\*\*(.+?)\*\*", r"\1"),
+    (r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", _unbold_underscores),
+    (r"(?<![\w*])\*(?=[^\W_])([^*]+?)(?<=[^\W_.!?,:;)])\*(?![\w*])", r"\1"),  # *italic*; *.txt stays
+    (r"\*\*", ""),
+    (r"~~", ""),  # after "**": "~**~" becomes "~~", which goes too
+    (r"(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)", r"\1"),
+    # speakable symbols
+    (r"(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})\b", r"\1 slash \2"),            # CIDR
+    (r"(?i)\b(\d{1,5})/(tcp|udp)\b", r"\1 \2"),                            # 80/tcp
+    (r"->|=>", " to "),
+    (r"(?<=\d)%", " percent"),
+    (r"\s&\s", " and "),
+    (r"\s+", " "),
+)]
 
 SOFT_LIMIT = 200   # flush at a clause boundary once pending text is this long
 HARD_LIMIT = 400   # flush at a space if no clause boundary shows up
@@ -41,37 +71,20 @@ def clean_for_speech(text: str) -> str:
         if not s:
             continue
         if s.startswith("|") or s.endswith("|"):
-            if re.fullmatch(r"[|\s:\-+=]+", s):
+            if _TABLE_RULE_RE.fullmatch(s):
                 continue
             cells = [c.strip() for c in s.strip("|").split("|") if c.strip()]
             s = ", ".join(cells)
-        if re.fullmatch(r"([-*_=])\1{2,}", s.replace(" ", "")):
+        if _HR_RE.fullmatch(s.replace(" ", "")):
             continue  # horizontal rule
         for prefix in _LINE_PREFIXES:
             s = prefix.sub("", s)
         lines.append(s)
     t = " ".join(lines)
-    t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)          # images -> alt
-    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)            # links -> text
-    t = re.sub(r"`+", "", t)
-    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)
-    # __bold__ only when it is not a single identifier such as __init__
-    t = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)",
-               lambda m: m.group(0) if re.fullmatch(r"\w+", m.group(1)) else m.group(1), t)
-    # *italic* only around words; glob stars such as *.txt stay
-    t = re.sub(r"(?<![\w*])\*(?=[^\W_])([^*]+?)(?<=[^\W_.!?,:;)])\*(?![\w*])", r"\1", t)
-    t = t.replace("**", "").replace("~~", "")
-    t = re.sub(r"(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)", r"\1", t)
-    # speakable symbols
-    t = re.sub(r"(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})\b", r"\1 slash \2", t)  # CIDR
-    t = re.sub(r"\b(\d{1,5})/(tcp|udp)\b", r"\1 \2", t, flags=re.I)         # 80/tcp
-    t = t.replace("->", " to ").replace("=>", " to ")
-    t = re.sub(r"(?<=\d)%", " percent", t)
-    t = re.sub(r"\s&\s", " and ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    if not re.search(r"[^\W_]", t):
-        return ""
-    return t
+    for rx, repl in _INLINE_SUBS:
+        t = rx.sub(repl, t)
+    t = t.strip()
+    return t if _SPEAKABLE_RE.search(t) else ""
 
 
 class SentenceSplitter:
@@ -128,14 +141,10 @@ class SentenceSplitter:
                     out.append(CODE_NOTICE)
                 continue
             # hold back trailing backticks that may become a fence
-            hold = len(self._buf) - len(self._buf.rstrip("`"))
-            if hold and not final:
-                body, tail = self._buf[:-hold], self._buf[-hold:]
-                self._buf = body
-                self._split_incremental(out)
-                self._buf += tail
-            else:
-                self._split_incremental(out)
+            keep = len(self._buf) if final else len(self._buf.rstrip("`"))
+            self._buf, tail = self._buf[:keep], self._buf[keep:]
+            self._split_incremental(out)
+            self._buf += tail
             break
         return out
 
@@ -216,9 +225,7 @@ class SentenceSplitter:
             if w in _CAP_REQUIRED:
                 return not nxt[0].isupper()
         # single-letter initial, e.g. "J. Smith"
-        if re.search(r"(?:^|\s)[A-Z]\.$", s) and nxt[0].isupper():
-            return True
-        return False
+        return bool(_INITIAL_RE.search(s)) and nxt[0].isupper()
 
 
 def split_stream(tokens: Iterable[str]) -> Iterator[str]:

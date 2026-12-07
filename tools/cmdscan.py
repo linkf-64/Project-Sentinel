@@ -3,7 +3,8 @@
 - split a command line into simple commands (pipelines, lists, subshells, `bash -c`, eval, wrappers)
 - find network programs and the targets they may hit, including IP notations that the
   resolver reads differently from nmap/curl (hex, decimal, octal, short dotted forms, IPv6)
-- find destructive commands that plain regexes miss
+- scan_command(): every target of a command (per-program analysis plus a plain-text sweep)
+Destructive / exploit checks are in cmdrisk.py.
 Over-reporting is acceptable (it only costs a confirmation); missing a target is not.
 """
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 import ipaddress
 import re
 import shlex
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 NET_PROGS = {
@@ -137,7 +137,7 @@ def unwrap(words: list[str]) -> int:
     return i
 
 
-def _dash_c(args: list[str]) -> str | None:
+def dash_c(args: list[str]) -> str | None:
     """The command string of `sh -c STRING` (flags may be bundled, e.g. -lc)."""
     for k, a in enumerate(args):
         if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
@@ -397,6 +397,56 @@ def classify_word(tok: str, strong_only: bool = False) -> tuple[list[str], bool]
     return [], False
 
 
+# ---------------------------------------------------------------- plain-text targets (any word, any program)
+_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s'\"<>|;&]+")
+_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2}|-\d{1,3}(?:\.\d{1,3}){0,3})?$")
+_DEVNET_RE = re.compile(r"/(?:dev/(?:tcp|udp)|inet/(?:tcp|udp|tcp4|udp4)/\d+)/([^/\s'\"<>|;&]+)/")
+
+
+def plain_targets(cmd: str, hosts: bool = False) -> list[str]:
+    """Basic extraction of IPs/CIDRs/ranges/URLs/IPv6 from a shell command. hosts=True also reports
+    hostname-like words (only used for network-program arguments and inline code, never for file names)."""
+    found: list[str] = []
+    for u in _URL_RE.findall(cmd):
+        found.append(u.rstrip(".,)"))
+    for h in _DEVNET_RE.findall(cmd):          # bash /dev/tcp/HOST/PORT, gawk /inet/tcp/0/HOST/PORT
+        found.append(h)
+    rest = _URL_RE.sub(" ", cmd)
+    try:
+        toks = shlex.split(rest, posix=True)
+    except ValueError:
+        toks = rest.split()
+    for tok in toks:
+        if len(tok) > 2000:
+            continue
+        for part in re.split(r"[\s,;|&=()<>]+", tok):
+            part = part.strip("'\"")
+            if not part or part.startswith("/") or part.startswith("-") and not _IP_RE.match(part.lstrip("-")):
+                continue
+            part = part.lstrip("@")                    # dig @server
+            part = part.split(":")[0] if re.match(r"^[\w.-]+:\d+$", part) else part
+            if _IP_RE.match(part):
+                found.append(part)
+            elif v6 := _v6(part):
+                found.append(v6)
+            elif part.lower() == "localhost":
+                found.append(part)
+            elif hosts and is_hostname(part) and part.rsplit(".", 1)[1].lower() not in FILE_EXT:
+                found.append(part)
+    return list(dict.fromkeys(found))
+
+
+def _v6(part: str) -> str:
+    """The IPv6 address in `part` (also [addr] and [addr]:port), or ''."""
+    m = re.fullmatch(r"\[([^\]]+)\](?::\d+)?", part)
+    p = (m.group(1) if m else part).split("%")[0]
+    try:
+        ipaddress.IPv6Address(p)
+        return m.group(1) if m else part
+    except ValueError:
+        return ""
+
+
 # ------------------------------------------------ nmap octet specs (172.30.0.2,1  172.30.0-1.5  172.30.0.*)
 _OCT = r"(?:\*|\d{1,3}(?:-\d{1,3})?(?:,\d{1,3}(?:-\d{1,3})?)*)"
 _SPEC = re.compile(rf"^{_OCT}\.{_OCT}\.{_OCT}\.{_OCT}$")
@@ -461,7 +511,7 @@ class NetInfo:
 # ---------------------------------------------------------------- variables (T=1.2.3.4; nmap $T)
 _VAR_REF = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _LITERAL = re.compile(r"^[A-Za-z0-9_.:/@%+,=-]*$")
-_SOURCE_PROC = re.compile(r"(?:^|[\s;&|({])(?:source|\.)\s+<\(")
+SOURCE_PROC = re.compile(r"(?:^|[\s;&|({])(?:source|\.)\s+<\(")
 
 
 def _track(words: list[str], env: dict) -> None:
@@ -492,7 +542,7 @@ def _expand_vars(args: list[str], env: dict) -> list[str]:
     return out
 
 
-def _env_strings(prefix: list[str]) -> list[str]:
+def env_strings(prefix: list[str]) -> list[str]:
     """Command strings given to `env -S STRING` (they are split and run)."""
     out = []
     for k, w in enumerate(prefix):
@@ -547,11 +597,10 @@ def _socat(args: list[str], info: NetInfo) -> list[str]:
     return found
 
 
-def _scan_net_segment(prog: str, args: list[str], plain: Callable[..., list[str]], info: NetInfo,
-                      env: dict | None = None) -> None:
+def _scan_net_segment(prog: str, args: list[str], info: NetInfo, env: dict) -> None:
     b = _canon(prog)
     info.net_used = True
-    args = _expand_vars(args, env or {})
+    args = _expand_vars(args, env)
     ign = IGNORE_VALUE.get(b, set())
     vf = _VALUE_FLAGS | _LONG_VALUE_FLAGS | PROG_VALUE_FLAGS.get(b, set())
     needs = b not in LISTEN_ONLY and b not in ("rsync", "mount", "git", "socat")
@@ -671,8 +720,8 @@ def _scan_net_segment(prog: str, args: list[str], plain: Callable[..., list[str]
         if any(a == "-r" or a.startswith("-r") for a in args) or not msf_x:
             info.unchecked = True
         for x in msf_x:
-            found += plain(x, hosts=True)
-    found += plain(shlex.join(kept), hosts=True)
+            found += plain_targets(x, hosts=True)
+    found += plain_targets(shlex.join(kept), hosts=True)
     found = list(dict.fromkeys(found))
     for f in found:
         if f not in info.targets:
@@ -682,24 +731,23 @@ def _scan_net_segment(prog: str, args: list[str], plain: Callable[..., list[str]
         info.unchecked = True
 
 
-def analyse(cmd: str, plain: Callable[..., list[str]], depth: int = 0, env: dict | None = None) -> NetInfo:
-    """Network targets and unchecked-ness of a whole command. `plain` is the basic target extractor
-    (plain(text, hosts=False): hosts=True also reports hostname-like words)."""
+def analyse(cmd: str, depth: int = 0, env: dict | None = None) -> NetInfo:
+    """Network targets and unchecked-ness of a whole command (per network program; see scan_command)."""
     info = NetInfo()
     if depth > 4:
         info.unchecked = True
         return info
     env = {} if env is None else env
-    if _SOURCE_PROC.search(cmd):
+    if SOURCE_PROC.search(cmd):
         info.unchecked = info.dynamic = True
     segs = split_commands(cmd)
     for seg in segs:
         i = unwrap(seg)
         _track(seg[:i], env)
-        sub: list[str] = _env_strings(seg[:i])
+        sub: list[str] = env_strings(seg[:i])
         if i >= len(seg):
             for s in sub:
-                info.merge(analyse(s, plain, depth + 1, env))
+                info.merge(analyse(s, depth + 1, env))
             continue
         prog, args = seg[i], seg[i + 1:]
         if base(prog) in _DECLARE:
@@ -708,7 +756,7 @@ def analyse(cmd: str, plain: Callable[..., list[str]], depth: int = 0, env: dict
         if "$" in prog:                            # the program itself is built by substitution
             info.unchecked = info.dynamic = True
         if b in SHELLS:
-            inner = _dash_c(args)
+            inner = dash_c(args)
             if inner:
                 sub.append(inner)
         elif b == "eval":
@@ -716,22 +764,22 @@ def analyse(cmd: str, plain: Callable[..., list[str]], depth: int = 0, env: dict
         elif b in LAUNCHERS or b in INTERPRETERS or b.startswith("python"):
             sub += [a for a in args if " " in a]
         for s in sub:
-            r = analyse(s, plain, depth + 1, env)
+            r = analyse(s, depth + 1, env)
             info.merge(r)
             if b not in SHELLS and b != "eval":    # inline code of an interpreter: hostnames in it count
-                for t in plain(s, hosts=True):
+                for t in plain_targets(s, hosts=True):
                     if t not in info.targets:
                         info.targets.append(t)
         if is_net_call(prog, args):
-            _scan_net_segment(prog, args, plain, info, env)
+            _scan_net_segment(prog, args, info, env)
         elif b.startswith("python") or b in INTERPRETERS:
             script = next((a for a in args if not a.startswith("-")), "")
             if script and _impacket_script(script):
-                _scan_net_segment(script, args[args.index(script) + 1:], plain, info, env)
+                _scan_net_segment(script, args[args.index(script) + 1:], info, env)
         elif b in LAUNCHERS:  # e.g. docker exec c nmap x, find -exec curl {} ;
             for k, w in enumerate(args):
                 if is_net_call(w, args[k + 1:]):
-                    _scan_net_segment(w, args[k + 1:], plain, info, env)
+                    _scan_net_segment(w, args[k + 1:], info, env)
                     break
     # xargs / eval can feed targets we never see
     if info.net_used and any(base(w) in ("xargs", "eval") for seg in segs for w in seg[:unwrap(seg) + 1]):
@@ -739,111 +787,20 @@ def analyse(cmd: str, plain: Callable[..., list[str]], depth: int = 0, env: dict
     return info
 
 
-# ---------------------------------------------------------------- destructive commands
-SYS_PATH = re.compile(r"^(?:/|/(?:etc|boot|usr|bin|sbin|lib\w*|var|root|sys)(?:/.*)?|~.*|\$\{?HOME\}?.*)$")
-_DANGER_PROGS = {"rm", "shred", "unlink", "truncate", "dd", "srm", "wipefs", "mv", "rmdir"} | SHELLS
-_ANY_ARG_SYS = {"mv", "chmod", "chown", "chgrp", "touch", "tee", "truncate"}
-_LAST_ARG_SYS = {"cp", "install", "ln", "rsync"}
-_INLINE_BAD = re.compile(r"\$\(|rmtree|os\.(remove|unlink|rmdir|system|popen|exec\w*)|\bunlink\b|\brmdir\b|"
-                         r"subprocess|\bsystem\s*\(|\bexec\w*\s*\(|File\.delete|FileUtils|fs\.(rm|unlink)|"
-                         r"\brm\s+-|\bshutil\b|`")
-_REMOVERS = {"apt", "apt-get", "aptitude", "dnf", "yum", "zypper", "npm", "pnpm", "yarn", "pip", "pip3", "pipx", "gem",
-             "cargo", "snap", "flatpak", "brew", "conda", "dpkg", "apk", "pacman"}
-_REMOVE_WORDS = {"uninstall", "remove", "rm", "purge", "erase", "autoremove", "un", "unlink", "del", "-R", "-Rns"}
-_BAD_SERVICE = {"stop", "disable", "mask", "kill", "isolate", "poweroff", "reboot", "halt", "suspend", "hibernate"}
+# ---------------------------------------------------------------- entry points
+def scan_command(cmd: str) -> tuple[list[str], NetInfo]:
+    """(targets, info): every target we can find; info.unchecked says a network program may reach targets
+    we could not check; info.exclusions maps a target to the --exclude specs that apply to it."""
+    info = analyse(cmd)
+    raw = cmd
+    for v in info.ignored:      # header/body/cookie values and --exclude lists are not connection targets
+        if len(v) >= 4:
+            raw = re.sub(r"(?<![\w.])" + re.escape(v) + r"(?![\w.])", " ", raw)
+    out = list(plain_targets(raw))
+    out += [t for t in info.targets if t not in out]
+    return out, info
 
 
-def _kill_pids(args: list[str]) -> list[str]:
-    pids, sig, k = [], False, 0
-    while k < len(args):
-        a = args[k]
-        if a == "--":
-            pass
-        elif a in ("-s", "-n", "-l"):
-            sig = True
-            k += 1
-        elif a.startswith("-") and not sig:
-            sig = True
-        else:
-            pids.append(a)
-        k += 1
-    return pids
-
-
-def _seg_destructive(prog: str, args: list[str]) -> bool:
-    b = base(prog)
-    if "$" in prog or b == "eval":
-        return True                                # the program name is hidden in a variable / substitution
-    if b == "dd":
-        return any(a.startswith(("if=", "of=")) for a in args)
-    if b in _REMOVERS:
-        sub = next((a for a in args if not a.startswith("-")), "")
-        if sub in _REMOVE_WORDS or (b == "dpkg" and any(a in ("-r", "-P", "--remove", "--purge")
-                                                       or a.startswith(("--remove", "--purge")) for a in args)):
-            return True
-    if b in ("init", "telinit"):
-        return any(a in ("0", "6") for a in args)
-    if b == "rm":
-        return any(a.startswith("-") or a.startswith(("/", "~", ".", "*", "$")) for a in args)
-    if b in ("unlink", "truncate", "srm", "userdel", "deluser", "groupdel", "delgroup", "killall5"):
-        return True
-    if b == "find":
-        for k, a in enumerate(args):
-            if a == "-delete":
-                return True
-            if a in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(args) and base(args[k + 1]) in _DANGER_PROGS:
-                return True
-    if b in _ANY_ARG_SYS and any(SYS_PATH.match(a) for a in args if not a.startswith("-")):
-        return True
-    if b in _LAST_ARG_SYS and args and SYS_PATH.match(args[-1]):
-        return True
-    if b == "sed" and any(
-        a.startswith("--in-place") or (re.fullmatch(r"-[A-Za-z]*i[^ ]*", a) and not a.startswith("--")) for a in args
-    ):
-        return any(SYS_PATH.match(a) or a.startswith("/etc") for a in args if not a.startswith("-"))
-    if b in ("perl", "ruby") and any(re.fullmatch(r"-[A-Za-z]*i\S*", a) for a in args if not a.startswith("--")):
-        if any(SYS_PATH.match(a) for a in args if not a.startswith("-")):
-            return True
-    if b in ("chmod", "chown", "chgrp") and any(a in ("/", "/*", "000", "0000") for a in args):
-        return True
-    if b in ("python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua") or b.startswith("python"):
-        return any(_INLINE_BAD.search(a) for a in args if not a.startswith("-") or " " in a)
-    if b == "git":
-        if "clean" in args and any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a)
-                                   for a in args):
-            return True
-        return "reset" in args and "--hard" in args
-    if b in ("iptables", "ip6tables", "iptables-nft", "iptables-legacy"):
-        return any(a in ("-F", "--flush", "-X", "--delete-chain") for a in args)
-    if b == "nft":
-        return "flush" in args or "delete" in args
-    if b == "ufw":
-        return "disable" in args or "reset" in args
-    if b == "crontab":
-        return "-r" in args
-    if b == "kill":
-        return any(p in ("-1", "1") for p in _kill_pids(args))
-    if b == "systemctl" or b == "service":
-        return any(a in _BAD_SERVICE for a in args)
-    return False
-
-
-def destructive_tokens(cmd: str, depth: int = 0) -> bool:
-    if depth > 4 or _SOURCE_PROC.search(cmd):
-        return True
-    for seg in split_commands(cmd):
-        i = unwrap(seg)
-        if i >= len(seg):
-            continue
-        prog, args = seg[i], seg[i + 1:]
-        if _seg_destructive(prog, args):
-            return True
-        if any(base(w) == "xargs" for w in seg[:i]) and base(prog) in _DANGER_PROGS:  # xargs rm
-            return True
-        b = base(prog)
-        inner = _dash_c(args) if b in SHELLS else (" ".join(args) if b == "eval" else None)
-        if inner and destructive_tokens(inner, depth + 1):
-            return True
-        if any(destructive_tokens(x, depth + 1) for x in _env_strings(seg[:i])):
-            return True
-    return False
+def extract_targets(cmd: str) -> list[str]:
+    """Best-effort extraction of IPs/CIDRs/ranges/hostnames/URLs from a shell command."""
+    return scan_command(cmd)[0]

@@ -351,10 +351,8 @@ class Engine(VoiceMixin):
         self._require_idle()
         cfg = copy.deepcopy(self.cfg)
         cfg["agent"]["mode"] = name
-        allowed = self.allowed_models(name)
         old = self.model
-        if allowed and cfg["llm"]["model"] not in allowed:  # e.g. Kali mode: only Sentinel Heretic
-            cfg["llm"]["model"] = allowed[0]
+        _fit_model_to_mode(cfg)
         sid = self.session_id
         self.cfg = cfg
         self._build_session(sid)
@@ -641,6 +639,13 @@ def _snippet(text: str, query: str, width: int = 110) -> str:
     return ("..." if i else "") + s + ("..." if i + width < len(flat) else "")
 
 
+def _fit_model_to_mode(cfg: dict) -> None:
+    """Switch cfg to the first allowed model when its model does not work in its mode (Kali: Sentinel Heretic)."""
+    allowed = ollama.allowed_models(cfg, cfg["agent"].get("mode") or "kali")
+    if allowed and cfg["llm"]["model"] not in allowed:
+        cfg["llm"]["model"] = allowed[0]
+
+
 def create_engine(config_path: str | None = None, model: str | None = None, session_id: str | None = None,
                   mode: str | None = None, effort: str | None = None, keep_warm: bool = True) -> Engine:
     """Engine from config.yaml with the CLI overrides. keep_warm=False: the caller starts it later."""
@@ -653,10 +658,7 @@ def create_engine(config_path: str | None = None, model: str | None = None, sess
         cfg["agent"]["mode"] = mode
     if cfg["agent"].get("lock_mode"):  # e.g. the Kali VM: always Kali mode
         cfg["agent"]["mode"] = cfg["agent"]["lock_mode"]
-    m = cfg["agent"].get("mode") or "kali"
-    allowed = ollama.allowed_models(cfg, m)
-    if allowed and cfg["llm"]["model"] not in allowed:  # e.g. --mode kali: only Sentinel Heretic
-        cfg["llm"]["model"] = allowed[0]
+    _fit_model_to_mode(cfg)
     e = Engine(cfg, session_id=session_id)
     if keep_warm and cfg["llm"].get("keep_warm", True):
         e.start_keep_warm()

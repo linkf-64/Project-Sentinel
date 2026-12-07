@@ -16,6 +16,14 @@ Net = ipaddress.IPv4Network | ipaddress.IPv6Network
 _RANGE_RE = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3})-(\d{1,3}(?:\.\d{1,3}){3}|\d{1,3})$")
 
 
+def _range_bounds(m: re.Match) -> tuple[ipaddress.IPv4Address, ipaddress.IPv4Address]:
+    """(first, last) address of an a.b.c.d-e / a.b.c.d-w.x.y.z match of _RANGE_RE. Raises ValueError."""
+    end = m.group(2)
+    lo = ipaddress.ip_address(m.group(1))
+    hi = ipaddress.ip_address(end if "." in end else ".".join(m.group(1).split(".")[:3] + [end]))
+    return lo, hi
+
+
 @dataclass
 class ScopeDecision:
     target: str
@@ -108,9 +116,7 @@ class Scope:
         m = _RANGE_RE.match(host)
         try:
             if m:
-                end = m.group(2)
-                lo = ipaddress.ip_address(m.group(1))
-                hi = ipaddress.ip_address(end if "." in end else ".".join(m.group(1).split(".")[:3] + [end]))
+                lo, hi = _range_bounds(m)
             else:
                 net = ipaddress.ip_network(host, strict=False)
                 lo, hi = net.network_address, net.broadcast_address
@@ -141,9 +147,7 @@ class Scope:
         m = _RANGE_RE.match(host)
         if m:
             try:
-                lo = ipaddress.ip_address(m.group(1))
-                end = m.group(2)
-                hi = ipaddress.ip_address(end if "." in end else ".".join(m.group(1).split(".")[:3] + [end]))
+                lo, hi = _range_bounds(m)
             except ValueError:
                 return ScopeDecision(raw, False, reason="invalid range")
             if hi < lo:
@@ -191,9 +195,6 @@ class Scope:
             if not sub.in_scope:
                 return ScopeDecision(raw, False, sub.excluded, f"{h} resolves to {ip}, out of scope")
         return ScopeDecision(raw, True, reason=f"{h} resolves only to in-scope IPs")
-
-
-_cache: dict[str, Scope] = {}
 
 
 def load_scope(cfg: dict | None = None, resolver=None) -> Scope:

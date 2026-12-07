@@ -26,9 +26,10 @@ from agent.effort import LABELS as EFFORT_LABELS
 from gui.anim import HoverLift, Pulse
 from gui.chat import CenteredHeader, ChatView, InputBox, Shell
 from gui.dialogs import ActivityDialog, NotesDialog, ScopeDialog
+from gui.kali_panel import KaliPanel
 from gui.popups import ToolsPopup
 from gui.style import MODE_HELP, MODE_LABELS, set_wordmark
-from gui.widgets import ChevronButton, ElidedLabel, KaliPanel, RobotWidget, hbox, vbox
+from gui.widgets import ChevronButton, ElidedLabel, RobotWidget, hbox, set_prop, vbox
 
 
 def _composer_button(name: str, icon_px: int, tip: str) -> QPushButton:
@@ -293,7 +294,7 @@ class BuildMixin:
         self.composer.setMaximumWidth(ChatView.COLUMN + 40)
         row = hbox(self.composer, (16, 6, 6, 6), 6)
         self.input = InputBox()
-        self.input.focus_changed.connect(lambda on: self._set_prop(self.composer, "focus", on))
+        self.input.focus_changed.connect(lambda on: set_prop(self.composer, "focus", on))
         row.addWidget(self.input, 1)
         self.mic_btn = _composer_button("mic", 20, "Click to switch voice mode on or off. When voice mode is on, "
                                                    "hold Mic (or Ctrl+Alt+Space) while you talk, then release.")
@@ -424,7 +425,7 @@ class BuildMixin:
         self.engine.on_warm = b.warm.emit
         self.engine.on_tool = b.tool.emit
         self.engine.confirmer.set_handler(lambda prompt, reply: b.confirm.emit(prompt, reply))
-        self.engine.confirmer.on_abort = lambda reply, reason: b.call.emit(lambda: self.on_confirm_abort(reply, reason))
+        self.engine.confirmer.on_abort = self.in_ui(self.on_confirm_abort)
 
         self.send_btn.clicked.connect(self.submit)
         self.input.submitted.connect(self.submit)

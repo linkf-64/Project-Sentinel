@@ -16,9 +16,9 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QTimer  # noqa: E402
 
 from core.config import load_config  # noqa: E402
+from gui.chat import ToolCard  # noqa: E402
 from gui.engine import Engine, GuiConfirmer  # noqa: E402
 from gui.state import GuiState  # noqa: E402
-from gui.widgets import ToolCard  # noqa: E402
 from memory.history import History  # noqa: E402
 from tests.gui.test_app_smoke import FakeSession as AppFakeSession  # noqa: E402
 from tests.gui.test_app_smoke import app, pump, win  # noqa: E402,F401  (app, win: pytest fixtures)

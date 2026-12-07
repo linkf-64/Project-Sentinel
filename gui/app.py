@@ -15,7 +15,7 @@ import time
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPalette, QTextCursor
-from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QMessageBox
 
 from agent.effort import LABELS as EFFORT_LABELS
 from core.config import ROOT
@@ -42,6 +42,7 @@ from gui.style import (
     NEUTRAL_THEME,
     ON_ACCENT,
     PTT_HINT,
+    START_MODE,
     STATE_LABELS,
     SUGGESTIONS,
     SURFACE,
@@ -52,10 +53,9 @@ from gui.style import (
 )
 from gui.theme import ModelSwitchOverlay, theme_for
 from gui.tools_panel import ToolsMixin
-from gui.widgets import icon
+from gui.widgets import icon, set_checked_quietly, set_prop
 
 APP_ID = "sentinel"
-START_MODE = "regular"  # the app always starts in Regular mode (CLI: --mode kali)
 
 
 # ------------------------------------------------------------------ thread -> UI bridge
@@ -137,6 +137,14 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
         dlg.activateWindow()
 
     # ---- helpers
+    def accent(self) -> str:
+        """The current model theme's accent colour."""
+        return (self._theme or {}).get("accent", ACCENT)
+
+    def in_ui(self, fn):
+        """A thread-safe version of fn: calling it from any thread runs fn(*args) on the UI thread."""
+        return lambda *args: self.bridge.call.emit(lambda: fn(*args))
+
     def run_bg(self, fn, ok, err=None) -> None:
         """Run fn() in a thread; deliver ok(result) / err(exc) on the UI thread."""
 
@@ -164,10 +172,6 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
 
     def show_error(self, msg: str) -> None:
         self.notify(msg, error=True)
-
-    def report(self, ok: bool, msg: str) -> None:
-        """Show the result of a background job."""
-        self.notify(msg, error=not ok)
 
     def notify(self, msg: str, error: bool = False) -> None:
         """A status line: under the text box on the welcome page, else in the chat."""
@@ -300,12 +304,6 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
             return
         self.send_text(self.kali_panel.report_prompt())
 
-    @staticmethod
-    def _set_prop(w: QWidget, name: str, value) -> None:
-        w.setProperty(name, value)
-        w.style().unpolish(w)
-        w.style().polish(w)
-
     def _set_icons(self, accent: str) -> None:
         self.side_btn.setIcon(icon("sidebar", MUTED, accent))
         self.notes_action.setIcon(icon("notes", MUTED))
@@ -376,9 +374,8 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
 
     def on_tool(self, phase: str, name: str, args) -> None:
         """A tool run becomes a card in the chat; in Kali mode it also pings the radar and fills Findings."""
-        accent = (self._theme or {}).get("accent", ACCENT)
+        accent = self.accent()
         argd = args if isinstance(args, dict) else {}
-        radar = self.kali_panel.radar
         if phase == "start":
             # next assistant text goes into a fresh bubble after the tool card
             if self._assistant is not None and not self._assistant.raw.strip():
@@ -391,10 +388,7 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
                 targets = targets_from_args(argd)
             except Exception:  # noqa: BLE001  (display only)
                 targets = []
-            row = self.kali_panel.run_started(f"{name} → {targets[0]}" if targets else name)
-            for t in targets:
-                if t in radar.blips:
-                    radar.touch(t, radar.blips[t]["kind"])
+            row = self.kali_panel.tool_started(name, targets)
             self._runs.append({"card": card, "name": name, "args": argd, "row": row, "targets": targets})
             self._tool_name = name
             self.update_status()
@@ -409,15 +403,9 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
                 rec = None
             findings = parse_findings(name, (rec or {}).get("output", ""), argd)
             run["card"].finish(rec, findings, accent)
-            kind = scope_kind((rec or {}).get("scope_decision"))
-            for t in run["targets"]:
-                if kind in ("in", "out", "excluded"):
-                    radar.touch(t, {"in": "in", "out": "out", "excluded": "excl"}[kind])
-                radar.release(t)
-            where = {"in": "in scope", "out": "outside scope", "excluded": "excluded target"}.get(kind, "")
-            meta = "  ·  ".join(x for x in (where, run["card"].meta.text()) if x)
-            self.kali_panel.run_finished(run["row"], meta, kind in ("out", "excluded"))
-            self.kali_panel.add_findings([f for f in findings if f.get("text") and not f.get("chip_only")], name)
+            self.kali_panel.tool_finished(run["row"], name, run["targets"],
+                                          scope_kind((rec or {}).get("scope_decision")), run["card"].meta.text(),
+                                          findings)
             self._tool_name = ""
 
     def on_done(self, reply) -> None:
@@ -485,14 +473,12 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
     def toggle_voice(self, on: bool) -> None:
         if on:
             self.engine.start_voice(self.bridge.voice_text.emit, self.bridge.error.emit)
-            self.speak_box.blockSignals(True)
-            self.speak_box.setChecked(True)
-            self.speak_box.blockSignals(False)
+            set_checked_quietly(self.speak_box, True)
         else:
             self.engine.stop_voice()
         self.mic_btn.setChecked(on)
-        self._set_prop(self.mic_btn, "on", on)
-        self.mic_btn.setIcon(icon("mic", (self._theme or {}).get("accent", ACCENT) if on else MUTED))
+        set_prop(self.mic_btn, "on", on)
+        self.mic_btn.setIcon(icon("mic", self.accent() if on else MUTED))
 
     def on_voice_text(self, text: str) -> None:
         if self.engine.busy:
@@ -510,9 +496,7 @@ class MainWindow(BuildMixin, SessionsMixin, ToolsMixin, ModelsMixin, QMainWindow
 
         def err(e: Exception) -> None:
             self.speak_box.setEnabled(True)
-            self.speak_box.blockSignals(True)
-            self.speak_box.setChecked(False)
-            self.speak_box.blockSignals(False)
+            set_checked_quietly(self.speak_box, False)
             self.show_error(f"Cannot start text-to-speech: {type(e).__name__}: {e}")
 
         self.run_bg(lambda: self.engine.set_speak(True), ok, err)

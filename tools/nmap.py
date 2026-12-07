@@ -6,8 +6,9 @@ import shlex
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
-from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
+from .base import BaseTool, Plan, ToolError, run_process, schema
 from .cmdscan import ambiguous_ip
+from .kali_box import kali_argv
 
 PROFILES = {
     "quick": "-T4 -F",
@@ -147,7 +148,7 @@ class NmapScan(BaseTool):
 
     def execute(self, kw, plan):
         p = run_process(plan.argv, plan.timeout)
-        if p.returncode != 0 or p.aborted or p.timed_out:
+        if p.failed:
             return self.finish(p)
         try:
             data = parse_nmap_xml(p.stdout)

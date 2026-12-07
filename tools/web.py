@@ -5,8 +5,9 @@ import json
 import re
 import shlex
 
-from .base import BaseTool, Plan, ToolError, kali_argv, run_process, schema
+from .base import BaseTool, Plan, ToolError, run_process, schema
 from .cmdscan import ambiguous_ip
+from .kali_box import kali_argv
 from .scope import extract_host
 
 _URLCHARS = re.compile(r"^[A-Za-z0-9_.:/\-?=&%~@+,#\[\]]+$")
@@ -78,7 +79,7 @@ class Whatweb(BaseTool):
 
     def execute(self, kw, plan):
         p = run_process(plan.argv, plan.timeout)
-        if p.returncode != 0 or p.aborted or p.timed_out:
+        if p.failed:
             return self.finish(p)
         res = parse_whatweb(p.stdout)
         if not res:
@@ -124,15 +125,13 @@ class Ffuf(BaseTool):
         if wl.startswith("-") or not re.match(r"^[0-9,]+$|^all$", mc):
             raise ToolError("invalid wordlist or match codes")
         cmd = f"ffuf -u {shlex.quote(u + '/FUZZ')} -w {shlex.quote(wl)} -mc {mc} -json -s"
-        pl = Plan(targets=[u], command=cmd, argv=kali_argv(self.cfg, cmd), timeout=self.timeout)
-        pl.base = u
-        return pl
+        return Plan(targets=[u], command=cmd, argv=kali_argv(self.cfg, cmd), timeout=self.timeout)
 
     def execute(self, kw, plan):
         p = run_process(plan.argv, plan.timeout)
-        if p.returncode != 0 or p.aborted or p.timed_out:
+        if p.failed:
             return self.finish(p)
-        res = parse_ffuf(p.stdout, plan.base)
+        res = parse_ffuf(p.stdout, _url(kw).rstrip("/"))  # the base URL that plan() checked
         if not res:
             if p.stdout.strip():
                 return self.parse_failed(p, "ffuf")
@@ -195,7 +194,7 @@ class Nikto(BaseTool):
 
     def execute(self, kw, plan):
         p = run_process(plan.argv, plan.timeout)
-        if p.returncode != 0 or p.aborted or p.timed_out:
+        if p.failed:
             return self.finish(p)
         if not _json_ok(p.stdout):
             return self.parse_failed(p, "nikto")

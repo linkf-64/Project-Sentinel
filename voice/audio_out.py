@@ -1,6 +1,7 @@
 """Audio output sinks with abortable playback."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import wave
@@ -9,6 +10,7 @@ from typing import Protocol
 
 import numpy as np
 
+log = logging.getLogger(__name__)
 CHUNK_S = 0.04  # write granularity; bounds stop latency
 
 
@@ -62,8 +64,8 @@ class SoundDeviceSink:
             try:
                 s.abort()
                 s.close()
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - a dead device must not stop the abort; next play reopens
+                log.debug("closing the output stream failed", exc_info=True)
 
     def abort(self) -> None:
         """Silence immediately (drops buffered audio); stream reopens on next play."""
@@ -94,17 +96,13 @@ class FakeSink:
             self.first_audio_at = now
         self.played.append((now, len(samples), sr))
         self.chunks.append(np.asarray(samples, dtype=np.int16))
+        aborted = False
         if self.realtime:
             end = now + len(samples) / sr / self.speedup
-            while True:
-                left = end - time.monotonic()
-                if left <= 0:
-                    break
-                if stop.wait(min(left, CHUNK_S)):
-                    self.last_sample_at = time.monotonic()
-                    return False
+            while not aborted and (left := end - time.monotonic()) > 0:
+                aborted = stop.wait(min(left, CHUNK_S))
         self.last_sample_at = time.monotonic()
-        return True
+        return not aborted
 
     def abort(self) -> None:
         self.aborted += 1

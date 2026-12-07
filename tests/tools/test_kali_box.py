@@ -171,15 +171,14 @@ def test_vm_without_lab_ip_warns(vmcfg, monkeypatch):
 
 
 def test_kali_argv_vm_uses_ssh_and_kill_over_ssh(vmcfg, monkeypatch):
-    from tools import base
     monkeypatch.setattr(kali_box, "vm_ip", lambda cfg, fresh=False: "192.168.122.50")
-    a = base.kali_argv(vmcfg, "nmap -sV 172.30.0.11")
+    a = kali_box.kali_argv(vmcfg, "nmap -sV 172.30.0.11")
     user = vmcfg["tools"]["kali"]["vm"]["user"]
     assert a[0] == "ssh" and f"{user}@192.168.122.50" in a and "BatchMode=yes" in a
     assert a[-1].startswith("setsid -w bash -c ") and a[-1].endswith("'nmap -sV 172.30.0.11'")
     issued = []
-    monkeypatch.setattr(base.subprocess, "run", lambda argv, **k: issued.append(argv))
-    base.kill_job(a)
+    monkeypatch.setattr(kali_box.subprocess, "run", lambda argv, **k: issued.append(argv))
+    a.kill()
     assert issued[0][0] == "ssh" and a.pidfile in issued[0][-1] and "kill -TERM" in issued[0][-1]
 
 
@@ -236,14 +235,13 @@ def test_desktop_env_drops_project_venv(monkeypatch):
 
 
 def test_local_backend_runs_directly_and_kills_locally(cfg, monkeypatch):
-    from tools import base
     cfg["tools"]["kali"]["backend"] = "local"
-    a = base.kali_argv(cfg, "nmap -sV 172.30.0.11")
+    a = kali_box.kali_argv(cfg, "nmap -sV 172.30.0.11")
     assert a[:3] == ["setsid", "-w", "bash"] and a[-1] == "nmap -sV 172.30.0.11"
-    assert not a.ssh_prefix and not a.container
+    assert a.prefix == [] and not a.over_ssh
     issued = []
-    monkeypatch.setattr(base.subprocess, "run", lambda argv, **k: issued.append(argv))
-    base.kill_job(a)
+    monkeypatch.setattr(kali_box.subprocess, "run", lambda argv, **k: issued.append(argv))
+    a.kill()
     assert issued[0][:2] == ["bash", "-c"] and a.pidfile in issued[0][2]
 
 

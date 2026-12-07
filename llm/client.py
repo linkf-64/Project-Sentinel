@@ -2,260 +2,31 @@
 
 Yields normalized deltas: {"content": str} ... then optionally
 {"tool_calls": [{"id", "name", "arguments": dict}]}.
+
+Think-tag removal lives in llm/thinking.py, text tool-call parsing in llm/text_tools.py; their public
+names are re-exported here for existing callers.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
-import uuid
 from collections.abc import Iterator
 from typing import Any
 
-THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
-_MARKERS = ("<tool_call>", "```", "{")
-LEAD_WINDOW = 300  # default chars held back at the start of a reply (when enabled) to spot a pre-filled "<think>" block
+from llm.text_tools import Holdback, new_call_id, parse_text_tool_calls, tool_names
+from llm.thinking import (
+    LEAD_WINDOW,
+    NO_THINK_BODY,
+    NO_THINK_NOTE,
+    THINK_ON,
+    ThinkOverflow,
+    ThinkStripper,
+    strip_think,
+    with_think,
+)
 
-
-class ThinkStripper:
-    """Streaming filter removing <think>...</think> blocks (tags may split across chunks)."""
-
-    def __init__(self, lead_window: int = 0) -> None:
-        self.buf = ""
-        self.inside = False
-        self.dropped = 0  # characters of thinking text removed so far
-        # Some chat templates pre-fill "<think>", so the stream is "reasoning</think>answer".
-        # Until we know which case this is, the first lead_window characters are held back.
-        self.lead_window = lead_window
-        self.started = lead_window <= 0
-        self.strip_nl = False  # right after </think>: drop the newlines that arrive in a later chunk
-
-    def feed(self, text: str) -> str:
-        self.buf += text
-        if self.strip_nl and not self.inside:
-            self.buf = self.buf.lstrip("\n")
-            if self.buf:
-                self.strip_nl = False
-        if not self.started:
-            close = self.buf.find(THINK_CLOSE)
-            opened = self.buf.find(THINK_OPEN)
-            if close >= 0 and (opened < 0 or close < opened):
-                self.dropped += close  # reasoning whose "<think>" the template already wrote
-                self.buf = self.buf[close + len(THINK_CLOSE):].lstrip("\n")
-                self.strip_nl = not self.buf
-                self.started = True
-            elif opened >= 0 or len(self.buf) > self.lead_window:
-                self.started = True
-            else:
-                return ""
-        out = []
-        while True:
-            if self.inside:
-                i = self.buf.find(THINK_CLOSE)
-                if i < 0:
-                    keep = _partial_suffix(self.buf, THINK_CLOSE)
-                    self.dropped += len(self.buf) - keep
-                    self.buf = self.buf[len(self.buf) - keep:] if keep else ""
-                    break
-                self.dropped += i
-                self.buf = self.buf[i + len(THINK_CLOSE):].lstrip("\n")
-                self.strip_nl = not self.buf
-                self.inside = False
-            else:
-                i = self.buf.find(THINK_OPEN)
-                if i < 0:
-                    keep = _partial_suffix(self.buf, THINK_OPEN)
-                    out.append(self.buf[: len(self.buf) - keep])
-                    self.buf = self.buf[len(self.buf) - keep:]
-                    break
-                out.append(self.buf[:i])
-                self.buf = self.buf[i + len(THINK_OPEN):]
-                self.inside = True
-        return "".join(out)
-
-    def flush(self) -> str:
-        self.started = True
-        rest = "" if self.inside else self.buf
-        self.buf = ""
-        return rest
-
-
-class ThinkOverflow(Exception):
-    """The model thought for longer than agent.quick.max_think_chars before it said anything."""
-
-
-THINK_ON = {"think": True, "reasoning_effort": "high"}
-NO_THINK_BODY = {"think": False, "reasoning_effort": "none"}
-NO_THINK_NOTE = "Answer directly now. Do not reason step by step."
-
-
-def _partial_suffix(s: str, token: str) -> int:
-    """Length of longest suffix of s that is a proper prefix of token."""
-    for n in range(min(len(token) - 1, len(s)), 0, -1):
-        if s.endswith(token[:n]):
-            return n
-    return 0
-
-
-def strip_think(text: str) -> str:
-    text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S)
-    return re.sub(r"^.*?</think>\s*", "", text, flags=re.S) if "</think>" in text else text
-
-
-# ---------------------------------------------------------------- JSON fallback
-
-def tool_names(tools: list[dict] | None) -> set[str] | None:
-    """Names of the tools in OpenAI function schemas (None when no tools were given)."""
-    if not tools:
-        return None
-    names = set()
-    for t in tools:
-        fn = (t.get("function") or t) if isinstance(t, dict) else None
-        n = fn.get("name") if isinstance(fn, dict) else None
-        if isinstance(n, str) and n:
-            names.add(n)
-    return names
-
-
-def _coerce_call(obj: Any, known: set[str] | None = None, need_args: bool = False) -> dict | None:
-    if not isinstance(obj, dict):
-        return None
-    if isinstance(obj.get("function"), dict):  # OpenAI-ish nesting
-        obj = obj["function"]
-    name = obj.get("tool")
-    if not name:
-        name = obj.get("name") or obj.get("tool_name")
-        if need_args and name and not any(k in obj for k in ("arguments", "parameters")):
-            return None  # {"name": "Alice", "age": 3} is data, not a call
-    if not isinstance(name, str) or not name:
-        return None
-    if known is not None and name not in known:
-        return None
-    args = obj.get("arguments", obj.get("parameters", obj.get("args", {})))
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except json.JSONDecodeError:
-            return {"id": _cid(), "name": name, "arguments": {"_raw": args}}
-    if args is None:
-        args = {}
-    if not isinstance(args, dict):
-        args = {"_raw": args}
-    return {"id": _cid(), "name": name, "arguments": args}
-
-
-def _cid() -> str:
-    return "call_" + uuid.uuid4().hex[:12]
-
-
-def _json_objects(text: str) -> Iterator[tuple[Any, int, int]]:
-    """Every JSON value that starts at a "{" in text, as (value, start, end)."""
-    dec = json.JSONDecoder()
-    i = 0
-    while True:
-        i = text.find("{", i)
-        if i < 0:
-            return
-        try:
-            obj, end = dec.raw_decode(text, i)
-        except json.JSONDecodeError:
-            i += 1
-            continue
-        yield obj, i, end
-        i = end
-
-
-def parse_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str, list[dict]]:
-    """Extract tool calls from text. Returns (remaining_text, calls).
-
-    Handles <tool_call>{...}</tool_call>, ```json fenced blocks and bare
-    {"tool": ..., "arguments": {...}} objects. With `known` (tool names), only
-    calls to those tools are accepted; the {"name": ...} form (outside
-    <tool_call> tags) also needs an "arguments"/"parameters" key.
-    """
-    calls: list[dict] = []
-    spans: list[tuple[int, int]] = []
-
-    for m in re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S):
-        found = False
-        for obj, _, _ in _json_objects(m.group(1)):
-            c = _coerce_call(obj, known)
-            if c:
-                calls.append(c)
-                found = True
-        if found:
-            spans.append(m.span())
-    for m in re.finditer(r"```(?:json|tool_call)?\s*\n?(.*?)```", text, re.S):
-        if any(s <= m.start() < e for s, e in spans):
-            continue
-        found = False
-        for obj, _, _ in _json_objects(m.group(1)):
-            c = _coerce_call(obj, known, need_args=True)
-            if c:
-                calls.append(c)
-                found = True
-        if found:
-            spans.append(m.span())
-    if not calls:
-        for obj, start, end in _json_objects(text):
-            c = (
-                _coerce_call(obj, known, need_args=True)
-                if isinstance(obj, dict) and ("tool" in obj or "name" in obj)
-                else None
-            )
-            if c:
-                calls.append(c)
-                spans.append((start, end))
-    rest = text
-    for s, e in sorted(spans, reverse=True):
-        rest = rest[:s] + rest[e:]
-    return rest.strip(), calls
-
-
-class _Holdback:
-    """Emits text until a possible tool-call marker; holds the rest for parsing.
-
-    strict (json_fallback): hold from any marker.
-    lenient (auto): hold only if the reply STARTS with a marker, or a
-    <tool_call> tag appears anywhere; later braces/fences stream through.
-    """
-
-    def __init__(self, strict: bool) -> None:
-        self.strict = strict
-        self.started = strict  # lenient mode: has non-whitespace prose begun?
-        self.held = ""
-        self.pending = ""
-
-    def feed(self, text: str) -> str:
-        if self.held:
-            self.held += text
-            return ""
-        s = self.pending + text
-        self.pending = ""
-        if not self.started:
-            lead = s.lstrip()
-            if not lead:
-                self.pending = s
-                return ""
-            if any(lead.startswith(m) for m in _MARKERS):
-                self.held = lead
-                return ""
-            if any(m.startswith(lead) for m in _MARKERS):  # partial marker
-                self.pending = s
-                return ""
-            self.started = True
-        markers = _MARKERS if self.strict else ("<tool_call>",)
-        idx = [i for i in (s.find(m) for m in markers) if i >= 0]
-        if idx:
-            i = min(idx)
-            self.held = s[i:]
-            return s[:i]
-        keep = max((_partial_suffix(s, m) for m in markers), default=0)
-        self.pending = s[len(s) - keep:] if keep else ""
-        return s[: len(s) - keep]
-
-    def rest(self) -> str:
-        return self.held + self.pending
+__all__ = ["NO_THINK_BODY", "THINK_ON", "OpenAICompatLLM", "ThinkOverflow", "ThinkStripper",
+           "parse_text_tool_calls", "strip_think", "tool_names"]
 
 
 # ---------------------------------------------------------------- client
@@ -268,45 +39,75 @@ def _complete_json(s: str) -> bool:
         return False
 
 
-def _merge_tool_delta(acc: dict, by_idx: dict, by_id: dict, last: list, tc: Any) -> None:
-    """Merge one streamed tool_call fragment into `acc`.
+class _ToolCallSlots:
+    """Native tool calls assembled from streamed fragments.
 
     Slots use an internal counter, because some servers send every parallel call with
     index=0, or no index at all.  A fragment continues a slot when it has the same id or
     index; a new id (or, without index, a new name) starts a new slot.
     """
-    idx = getattr(tc, "index", None)
-    tid = getattr(tc, "id", None) or None
-    fn = getattr(tc, "function", None)
-    name = getattr(fn, "name", None) or "" if fn is not None else ""
-    args = getattr(fn, "arguments", None) or "" if fn is not None else ""
-    key: int | None
-    if tid and tid in by_id:
-        key = by_id[tid]
-        if idx is not None and name and acc[key]["name"] and by_idx.get(idx) != key:
-            key = None  # the same id reused for another parallel call (another index)
-    elif idx is not None:
-        key = by_idx.get(idx)
-        if key is not None and tid and acc[key]["id"] and acc[key]["id"] != tid and acc[key]["name"]:
-            key = None  # same index, different call id: a new parallel call
-        elif key is not None and not tid and name and acc[key]["name"] and _complete_json(acc[key]["args"]):
-            key = None  # a full new name after a finished call at the same index: a new call
-    else:
-        key = None if (tid or name) else last[0]  # bare fragment continues the last call
-    if key is None:
-        key = len(acc)
-        acc[key] = {"id": None, "name": "", "args": ""}
-    slot = acc[key]
-    if idx is not None:
-        by_idx[idx] = key
-    last[0] = key
-    if tid:
-        slot["id"] = tid
-        by_id[tid] = key
-    if name:
-        slot["name"] += name
-    if args:
-        slot["args"] += args
+
+    def __init__(self) -> None:
+        self.slots: dict[int, dict] = {}   # internal slot key -> partial call (not the server's index)
+        self.by_idx: dict[Any, int] = {}   # server index -> slot key
+        self.by_id: dict[str, int] = {}
+        self.last: int | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.slots)
+
+    def add(self, tc: Any) -> None:
+        """Merge one streamed tool_call fragment."""
+        acc, by_idx, by_id = self.slots, self.by_idx, self.by_id
+        idx = getattr(tc, "index", None)
+        tid = getattr(tc, "id", None) or None
+        fn = getattr(tc, "function", None)
+        name = getattr(fn, "name", None) or "" if fn is not None else ""
+        args = getattr(fn, "arguments", None) or "" if fn is not None else ""
+        key: int | None
+        if tid and tid in by_id:
+            key = by_id[tid]
+            if idx is not None and name and acc[key]["name"] and by_idx.get(idx) != key:
+                key = None  # the same id reused for another parallel call (another index)
+        elif idx is not None:
+            key = by_idx.get(idx)
+            if key is not None and tid and acc[key]["id"] and acc[key]["id"] != tid and acc[key]["name"]:
+                key = None  # same index, different call id: a new parallel call
+            elif key is not None and not tid and name and acc[key]["name"] and _complete_json(acc[key]["args"]):
+                key = None  # a full new name after a finished call at the same index: a new call
+        else:
+            key = None if (tid or name) else self.last  # bare fragment continues the last call
+        if key is None:
+            key = len(acc)
+            acc[key] = {"id": None, "name": "", "args": ""}
+        slot = acc[key]
+        if idx is not None:
+            by_idx[idx] = key
+        self.last = key
+        if tid:
+            slot["id"] = tid
+            by_id[tid] = key
+        if name:
+            slot["name"] += name
+        if args:
+            slot["args"] += args
+
+    def calls(self) -> list[dict]:
+        """The finished calls, in slot order; arguments decoded (or {"_raw": ...} when they are not JSON)."""
+        calls = []
+        for _, s in sorted(self.slots.items()):
+            if not s["name"]:
+                continue
+            try:
+                args = json.loads(s["args"]) if s["args"].strip() else {}
+                if isinstance(args, str):  # double-encoded: a JSON string that holds the JSON object
+                    args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {"_raw": s["args"]}
+            if not isinstance(args, dict):
+                args = {"_raw": args}
+            calls.append({"id": s["id"] or new_call_id(), "name": s["name"], "arguments": args})
+        return calls
 
 
 class OpenAICompatLLM:
@@ -362,8 +163,7 @@ class OpenAICompatLLM:
             kw["tools"] = tools
         body = extra_body if extra_body is not None else self.extra_body
         if extra_body is None and "think" in self._turn:
-            body = {k: v for k, v in (body or {}).items() if k not in ("think", "reasoning_effort")}
-            body.update(THINK_ON if self._turn["think"] else NO_THINK_BODY)
+            body = with_think(body, self._turn["think"])
         if body:
             kw["extra_body"] = body
         return kw
@@ -405,19 +205,13 @@ class OpenAICompatLLM:
     def _consume(self, resp: Any, tools: list[dict] | None, stream: bool, budget: int) -> Iterator[dict]:
         fallback = self.mode in ("json_fallback", "auto") and bool(tools)
         think = ThinkStripper(self._lead_window())
-        hold = _Holdback(self.mode == "json_fallback") if fallback else None
-        acc: dict[int, dict] = {}   # internal slot key -> partial call (not the server's index)
-        by_idx: dict[Any, int] = {}  # server index -> slot key
-        by_id: dict[str, int] = {}
-        last: list[int | None] = [None]
-        full_text = ""
+        hold = Holdback(self.mode == "json_fallback") if fallback else None
+        native = _ToolCallSlots()
         reasoning = 0   # characters in a separate reasoning field (Ollama "reasoning", vLLM "reasoning_content")
-        said = False    # True after the first visible text or tool call
+        said = False    # True after the first visible text
 
         def process(text: str) -> str:
-            nonlocal full_text
             out = think.feed(text)
-            full_text += out
             return hold.feed(out) if hold else out
 
         chunks = [resp] if not stream else resp
@@ -438,34 +232,20 @@ class OpenAICompatLLM:
                     said = True
                     yield {"content": out}
             for tc in getattr(d, "tool_calls", None) or []:
-                _merge_tool_delta(acc, by_idx, by_id, last, tc)
+                native.add(tc)
             # A tool call in progress is never cut off (its arguments would be lost).
-            if budget and not acc and think.dropped + reasoning > budget:
+            if budget and not native and think.dropped + reasoning > budget:
                 if not said:
                     raise ThinkOverflow
                 break  # thinking after the answer started: keep what was said, stop here
 
         tail = think.flush()
         if tail:
-            full_text += tail
             out = hold.feed(tail) if hold else tail
             if out:
                 yield {"content": out}
 
-        calls = []
-        for _, s in sorted(acc.items()):
-            if not s["name"]:
-                continue
-            try:
-                args = json.loads(s["args"]) if s["args"].strip() else {}
-                if isinstance(args, str):  # double-encoded: a JSON string that holds the JSON object
-                    args = json.loads(args)
-            except json.JSONDecodeError:
-                args = {"_raw": s["args"]}
-            if not isinstance(args, dict):
-                args = {"_raw": args}
-            calls.append({"id": s["id"] or _cid(), "name": s["name"], "arguments": args})
-
+        calls = native.calls()
         if hold is not None and not calls:  # native calls win: held JSON-ish text is dropped then
             leftover = hold.rest()
             prose, parsed = parse_text_tool_calls(leftover, tool_names(tools))

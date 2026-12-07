@@ -19,9 +19,11 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 import numpy as np
+
+from .schema import role_text
 
 THRESHOLD = 0.8
 _NPERM, _BANDS = 64, 16  # 16 bands x 4 rows: a pair at Jaccard 0.8 is found with p > 0.999
@@ -35,7 +37,7 @@ _WS = re.compile(r"\s+")
 
 
 def user_text(ex: dict) -> str:
-    return "\n".join((m.get("content") or "") for m in ex.get("messages", []) if m.get("role") == "user")
+    return role_text(ex, "user")
 
 
 def full_text(ex: dict) -> str:
@@ -247,6 +249,3 @@ def source_label(ex: dict) -> str:
     s = ex.get("_source", "?")
     return "sentinel-v2/" + ex.get("_kind", "") if s.startswith("sentinel-v2") else s.split("/")[0]
 
-
-def iter_texts(rows: Iterable[dict]) -> list[str]:
-    return [user_text(r) for r in rows]

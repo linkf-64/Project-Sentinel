@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from core.config import resolve
+from core.config import MODES, resolve
 
 FALLBACK_HEADER = """
 You can call tools. To call a tool, reply with ONLY a JSON object on its own, no other text:
@@ -15,8 +15,8 @@ When you do not need a tool, answer normally in plain spoken sentences.
 Available tools:
 """
 
-
-MODES = ("regular", "kali")
+__all__ = ["MODES", "load_system_prompt", "mode_cfg", "quick_cfg", "select_tools", "skill_file", "tool_block",
+           "with_skills", "with_tools"]
 
 
 def mode_cfg(cfg: dict[str, Any]) -> dict[str, Any]:

@@ -19,10 +19,10 @@ class History:
         if db_path is None:
             cfg = cfg or load_config()
             db_path = resolve(cfg["memory"]["history_db"])
-        if str(db_path) != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         # the database file; None for an in-memory database
         self.path: Path | None = None if str(db_path) == ":memory:" else Path(db_path)
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
         self._db.row_factory = sqlite3.Row

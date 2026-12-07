@@ -19,7 +19,16 @@ from pathlib import Path
 from typing import Any
 
 from . import cfg as ftcfg
-from .schema import Report, _check_args, read_jsonl, sentinel_tools, validate_example, validate_file, write_jsonl
+from .schema import (
+    Report,
+    _check_args,
+    read_jsonl,
+    sentinel_tools,
+    tool_list,
+    validate_file,
+    validate_rows,
+    write_jsonl,
+)
 from .secrets import scrub
 
 _FENCE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})\s*([\w+\-.#]*)")
@@ -277,10 +286,9 @@ def _cut(text: str, limit: int) -> str:
 
 
 def _tools_list(used: str, mode: str) -> list[dict]:
-    reg = sentinel_tools()
     if mode == "used":
-        return [reg[used]]
-    return [reg[k] for k in sorted(reg)]
+        return [sentinel_tools()[used]]
+    return tool_list()
 
 
 def convert_text(text: str, relpath: str, ccfg: dict, system: str | None = None) -> list[dict]:
@@ -422,11 +430,9 @@ def _cmd_convert(a: argparse.Namespace, ft: dict) -> int:
     train, held = split_examples(
         examples, frac, a.seed if a.seed is not None else ccfg["seed"], ccfg.get("split_by", "example")
     )
-    rep = Report()
-    for i, ex in enumerate(train + held, 1):
-        validate_example(ex, rep, prefix=f"example {i}: ")
+    rep = validate_rows(train + held, "example")
     if rep.errors and mode != "warn":
-        print("error: generated data failed validation:\n  " + "\n  ".join(rep.errors[:10]), file=sys.stderr)
+        print("error: generated data failed validation:" + rep.error_lines(), file=sys.stderr)
         return 1
     write_jsonl(out_train, train)
     write_jsonl(out_eval, held)

@@ -7,6 +7,7 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+MODES = ("regular", "kali")  # agent.mode values
 
 
 def _merge(base: dict, over: dict) -> dict:

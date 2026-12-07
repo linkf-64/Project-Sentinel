@@ -7,6 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from .stt import resample
+
 SR = 16000
 
 
@@ -25,9 +27,9 @@ class RingBuffer:
             self._n -= len(self._chunks.popleft())
 
     def snapshot(self) -> np.ndarray:
-        if not self._chunks:
+        if not self._chunks or not self.max:
             return np.zeros(0, dtype=np.float32)
-        return np.concatenate(self._chunks)[-self.max:] if self.max else np.zeros(0, np.float32)
+        return np.concatenate(self._chunks)[-self.max:]
 
     def clear(self) -> None:
         self._chunks.clear()
@@ -90,8 +92,6 @@ class MicStream(AudioSource):
     def read(self, timeout: float | None = 0.5) -> np.ndarray | None:
         chunk = super().read(timeout)
         if chunk is not None and self.sr != SR:
-            from .stt import resample
-
             chunk = resample(chunk, self.sr, SR)
         return chunk
 

@@ -45,7 +45,7 @@ import yaml
 
 from . import cfg as ftcfg
 from . import leakage
-from .schema import Report, read_jsonl, sentinel_tools, validate_example, write_jsonl
+from .schema import Report, read_jsonl, tool_list, validate_example, write_jsonl
 
 V2_DEFAULT = "finetune/outputs/public/sentinel-v2-zip/sentinel-dataset"
 LAB_SECTION = re.compile(r"^Lab environment.*?(?=^\S[^\n]*:\s*\S|\n\n\S|\Z)", re.S | re.M)
@@ -270,8 +270,7 @@ def run(a: argparse.Namespace) -> int:
         print("error: missing input files:\n  " + "\n  ".join(missing), file=sys.stderr)
         return 1
 
-    reg = sentinel_tools()
-    tools = [reg[k] for k in sorted(reg)]
+    tools = tool_list()
     base = ftcfg.resolve(ft["convert"]["system_prompt_file"]).read_text(encoding="utf-8").strip()
     scope = Scope(yaml.safe_load(need["v2 scope"].read_text(encoding="utf-8")))
     system = engagement_prompt(base, scope)
@@ -329,7 +328,7 @@ def run(a: argparse.Namespace) -> int:
     for i, ex in enumerate(rows, 1):
         validate_example(ex, rep, prefix=f"row {i} ({ex.get('_source')}): ")
     if rep.errors:
-        print("error: rows fail validation:\n  " + "\n  ".join(rep.errors[:20]), file=sys.stderr)
+        print("error: rows fail validation:" + rep.error_lines(20), file=sys.stderr)
         return 1
 
     # group-aware, seeded split: the eval share of each source follows the old split

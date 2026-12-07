@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import time
+import uuid
 from collections.abc import Callable
 
 from core.config import resolve
+
+from .base import RemoteArgv
 
 LAB_SERVICES = ["juice", "dvwa", "msf2"]
 
@@ -173,6 +177,43 @@ def ssh_prefix(cfg: dict) -> list[str]:
             "-o", "ServerAliveInterval=15", "-o", "StrictHostKeyChecking=accept-new",
             "-o", f"UserKnownHostsFile={os.path.expanduser(v['known_hosts'])}",
             f"{v['user']}@{host}"]
+
+
+# ---------------------------------------------------------------- commands in the box
+class KaliArgv(RemoteArgv):
+    """argv that runs a shell command in the Kali box (container, VM over SSH, or this machine).
+
+    The command runs in its own process group whose leader PID goes to `pidfile` inside the box, so kill()
+    can stop the whole tree there: killing the local docker/ssh client does not reach it."""
+
+    def __init__(self, prefix: list[str], over_ssh: bool, shell_cmd: str):
+        self.prefix, self.over_ssh = prefix, over_ssh
+        self.pidfile = f"/tmp/sentinel-{uuid.uuid4().hex}.pid"
+        wrapper = f'echo $$ > {self.pidfile}; bash -lc "$1"; rc=$?; rm -f {self.pidfile}; exit $rc'
+        super().__init__(self._in_box(["setsid", "-w", "bash", "-c", wrapper, "_", shell_cmd]))
+
+    def _in_box(self, argv: list[str]) -> list[str]:
+        """argv that runs `argv` in the box (ssh takes one command string)."""
+        return self.prefix + [shlex.join(argv)] if self.over_ssh else self.prefix + argv
+
+    def kill(self) -> None:
+        """Kill the in-box process group: TERM, then KILL after ~1s. Best effort (the box may be gone)."""
+        script = (f'p=$(cat {self.pidfile} 2>/dev/null) || exit 0; kill -TERM -- -"$p"; sleep 1; '
+                  f'kill -KILL -- -"$p"; rm -f {self.pidfile}')
+        try:
+            subprocess.run(self._in_box(["bash", "-c", script]), capture_output=True, timeout=10,
+                           start_new_session=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def kali_argv(cfg: dict, shell_cmd: str) -> KaliArgv:
+    b = _kcfg(cfg).get("backend", "docker")  # exact value, as before (backend() lower-cases; this does not)
+    if b == "local":  # Sentinel itself runs on Kali: no container, no SSH
+        return KaliArgv([], False, shell_cmd)
+    if b == "vm":
+        return KaliArgv(ssh_prefix(cfg), True, shell_cmd)
+    return KaliArgv(["docker", "exec", _kcfg(cfg)["container"]], False, shell_cmd)
 
 
 def _port_open(host: str, port: int) -> bool:

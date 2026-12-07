@@ -1,4 +1,4 @@
-"""Shared interface contracts: ToolResult, LLM, Tool, Confirmer."""
+"""Shared interface contracts: ToolResult, LLM (+ optional TurnSettings), Tool, Confirmer."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -36,6 +36,18 @@ class LLM(Protocol):
         tools: list[dict] | None,
         stream: bool = True,
     ) -> Iterator[dict]: ...  # OpenAI-style chunk deltas: {"content": str} / {"tool_calls": [...]}
+
+
+@runtime_checkable
+class TurnSettings(Protocol):
+    """Optional LLM extension: per-question overrides (think, max_tokens, max_think_chars).
+
+    An LLM without it simply runs with its configured settings."""
+
+    @property
+    def turn(self) -> dict[str, Any]: ...  # the current overrides (a copy)
+
+    def set_turn(self, profile: dict[str, Any] | None) -> None: ...
 
 
 @runtime_checkable

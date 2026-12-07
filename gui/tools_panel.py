@@ -1,52 +1,25 @@
-"""The Tools & plug-ins drop-down: catalogue, on/off switches and plug-in reload."""
+"""The Tools & plug-ins drop-down: open it, switch tools on or off, add samples and reload plug-ins.
+
+What the list contains is built in gui.tool_catalogue."""
 from __future__ import annotations
 
-import ast
 import shutil
 import time
 from pathlib import Path
 
-import yaml
 from PySide6.QtCore import QPoint
 
-from core.config import ROOT
-from gui.style import ACCENT, mode_label
+from gui import tool_catalogue
 from tools.plugins import plugin_errors
 
 
 class ToolsMixin:
     """Methods of MainWindow; they use the widgets and state that MainWindow builds."""
 
-    BUILTIN_TOOLS = {  # name: (group, short description, where it runs)
-        "nmap_scan": ("Recon", "Port and service scan of a target", "Kali"),
-        "whatweb": ("Recon", "Identify the tech behind a website", "Kali"),
-        "nikto": ("Web", "Web server checks for common issues", "Kali"),
-        "ffuf": ("Web", "Find hidden paths and files", "Kali"),
-        "searchsploit": ("Research", "Search Exploit-DB offline", "Kali"),
-        "web_search": ("Research", "Search the web (SearXNG)", "Internet"),
-        "fetch_page": ("Research", "Read a public web page", "Internet"),
-        "search_notes": ("Research", "Search your notes", "Your notes"),
-        "read_file": ("Files", "Read files in data, logs and reports", "This computer"),
-        "list_dir": ("Files", "List a folder", "This computer"),
-        "write_file": ("Files", "Save notes and reports", "This computer"),
-        "kali_shell": ("Shell", "Run a command in the Kali box", "Kali"),
-        "host_shell": ("Shell", "Run an allowlisted command on this computer", "This computer"),
-    }
-    DEFAULT_RISK = {
-        "nmap_scan": "network_active",
-        "whatweb": "network_active",
-        "nikto": "network_active",
-        "ffuf": "network_active",
-        "kali_shell": "network_active",
-        "host_shell": "write",
-        "write_file": "write",
-    }
-    RISK_LABELS = {"read": "Read", "write": "Write", "network_active": "Network", "destructive": "Destructive"}
-
-    def _all_tools(self):
-        """(agent, every tool the session loaded, switched on or off)."""
+    def _loaded_tools(self) -> dict:
+        """Every tool the session loaded, switched on or off."""
         agent = getattr(self.engine.session, "agent", None)
-        return agent, dict(getattr(agent, "all_tools", None) or {})
+        return dict(getattr(agent, "all_tools", None) or {})
 
     def _apply_tool_switches(self) -> None:
         """Hide switched-off tools from the model (tool list and tool schemas) before the next turn."""
@@ -54,113 +27,22 @@ class ToolsMixin:
         self._update_tools_btn()
 
     def _update_tools_btn(self) -> None:
-        _agent, tools = self._all_tools()
-        on = len([n for n in tools if n not in self.gui_state.tools_off])
+        on = len([n for n in self._loaded_tools() if n not in self.gui_state.tools_off])
         self.tools_btn.setText(f"Tools  {on}")
 
-    def _plugin_dir(self):
-        pc = (self.engine.cfg.get("tools") or {}).get("plugins") or {}
-        d = Path(str(pc.get("dir") or "plugins")).expanduser()
-        return (d if d.is_absolute() else ROOT / d), set(pc.get("disabled") or [])
-
-    @staticmethod
-    def _read_spec(path: Path) -> dict | None:
-        try:
-            spec = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, yaml.YAMLError):
-            return None
-        return spec if isinstance(spec, dict) and spec.get("name") else None
-
-    @staticmethod
-    def _py_doc(path: Path) -> str:
-        try:
-            doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
-        except (OSError, SyntaxError, ValueError):
-            doc = ""
-        return doc.splitlines()[0] if doc else "Python plug-in"
-
-    @classmethod
-    def _entry(cls, name: str, desc: str, where: str, group: str, kind: str, risk: str, on: bool = False,
-               locked: str = "", **extra) -> dict:
-        """One row of the Tools list. `risk` is a tool risk key (read, write, ...)."""
-        return {"name": name, "desc": desc, "where": where, "group": group, "kind": kind,
-                "risk": cls.RISK_LABELS.get(risk, "Read"), "on": on, "locked": locked, **extra}
-
-    @staticmethod
-    def _yaml_where(spec: dict) -> str:
-        return ("Kali" if spec.get("run_on") == "kali" else "This computer") + " · YAML"
-
     def _tool_catalogue(self) -> list[dict]:
-        _agent, tools = self._all_tools()
-        off = self.gui_state.tools_off
-        cur = self.engine.mode
-        out = self._builtin_entries(tools, off, cur)
-        for name, t in tools.items():
-            if not getattr(t, "plugin", False):
-                continue
-            spec = getattr(t, "spec", None) or {}
-            fn = (getattr(t, "schema", None) or {}).get("function") or {}
-            where = {"kali": "Kali", "host": "This computer"}.get(spec.get("run_on"), "Plug-in")
-            out.append(self._entry(name, fn.get("description") or spec.get("description", ""),
-                                   where + (" · YAML" if spec else " · Python"), "Installed", "plugin",
-                                   getattr(t, "risk", "read"), on=name not in off))
-        pdir, disabled = self._plugin_dir()
-        have = {e["name"] for e in out}
-        if not pdir.is_dir():
-            return out
-        for f in sorted([*pdir.glob("*.yaml"), *pdir.glob("*.yml")]):
-            spec = self._read_spec(f)
-            if not spec or spec["name"] in have:
-                continue
-            why = ("Off in config.yaml" if spec["name"] in disabled else
-                   "Not for this mode" if spec.get("modes") and cur not in spec["modes"] else
-                   "Not loaded: see the terminal log")
-            out.append(self._entry(spec["name"], str(spec.get("description", "")), self._yaml_where(spec), "Installed",
-                                   "plugin", spec.get("risk", "read"), locked=why))
-        ex = pdir / "examples"
-        for f in sorted(ex.iterdir()) if ex.is_dir() else []:
-            if f.suffix not in (".yaml", ".yml", ".py") or (pdir / f.name).exists():
-                continue
-            spec = self._read_spec(f) if f.suffix != ".py" else None
-            out.append(self._entry(
-                spec["name"] if spec else f.stem, str(spec.get("description", "")) if spec else self._py_doc(f),
-                self._yaml_where(spec) if spec else "Python", "Samples in plugins/examples", "sample",
-                (spec or {}).get("risk", "read"), path=str(f)))
-        return out
-
-    def _builtin_entries(self, tools: dict, off: set, cur: str) -> list[dict]:
-        modes = (self.engine.cfg.get("agent") or {}).get("modes") or {}
-
-        def allowed(name: str, mode: str) -> bool:
-            al = (modes.get(mode) or {}).get("tools", "all")
-            return al == "all" or name in (al or [])
-
-        out = []
-        for name, (grp, desc, where) in self.BUILTIN_TOOLS.items():
-            t = tools.get(name)
-            locked = ""
-            if t is None:
-                others = [m for m in modes if m != cur and allowed(name, m)]
-                locked = (f"{mode_label(others[0])} only" if others and not allowed(name, cur)
-                          else "Not loaded at this effort level")
-            risk = getattr(t, "risk", None) or self.DEFAULT_RISK.get(name, "read")
-            out.append(self._entry(name, desc, where, grp, "builtin", risk, on=t is not None and name not in off,
-                                   locked=locked))
-        return out
+        return tool_catalogue.catalogue(self.engine.cfg, self.engine.mode, self._loaded_tools(),
+                                        self.gui_state.tools_off)
 
     def _tools_summary(self, entries: list[dict]) -> str:
-        real = [e for e in entries if e["kind"] != "sample"]
-        on = sum(1 for e in real if e["on"])
-        tail = "" if self.engine.mode == "kali" else " Scan tools need Kali mode."
-        return f"{on} of {len(real)} on in {mode_label(self.engine.mode)}.{tail}"
+        return tool_catalogue.summary(entries, self.engine.mode)
 
     def open_tools(self) -> None:
         self._apply_tool_switches()
         entries = self._tool_catalogue()
         errs = plugin_errors()
         note = ("Skipped plug-ins: " + "; ".join(errs)) if errs else ""
-        self.tools_popup.set_entries(entries, self._tools_summary(entries),
-                                     (self._theme or {}).get("accent", ACCENT), note)
+        self.tools_popup.set_entries(entries, self._tools_summary(entries), self.accent(), note)
         pos = self.tools_btn.mapToGlobal(QPoint(0, self.tools_btn.height() + 6))  # drops down under the box
         scr = self.tools_btn.screen().availableGeometry() if self.tools_btn.screen() else None
         if scr is not None:  # keep the whole list on screen
@@ -185,7 +67,7 @@ class ToolsMixin:
 
     def add_sample_plugin(self, path: str) -> None:
         src = Path(path)
-        pdir, _disabled = self._plugin_dir()
+        pdir, _disabled = tool_catalogue.plugin_dir(self.engine.cfg)
         dst = pdir / src.name
         if not dst.exists():
             try:

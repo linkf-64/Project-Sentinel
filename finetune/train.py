@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cfg as ftcfg
-from .schema import Report, read_jsonl, validate_example
+from .schema import read_jsonl, validate_rows
 
 
 # ------------------------------------------------------------------ data -> token samples (torch-free)
@@ -89,11 +89,9 @@ def build_samples(examples: list[dict], tokenizer: Any, max_len: int, template_k
 
 def load_examples(path: Path) -> list[dict]:
     exs = read_jsonl(path)
-    rep = Report()
-    for i, ex in enumerate(exs, 1):
-        validate_example(ex, rep, prefix=f"example {i}: ")
+    rep = validate_rows(exs, "example")
     if rep.errors:
-        raise SystemExit(f"error: {path} is not valid:\n  " + "\n  ".join(rep.errors[:10])
+        raise SystemExit(f"error: {path} is not valid:" + rep.error_lines()
                          + "\nRun: uv run python -m finetune.convert validate " + str(path))
     if any(ex.get("_placeholder") for ex in exs):
         print(f"NOTE: {path} contains PLACEHOLDER examples. The result is only a pipeline test.")

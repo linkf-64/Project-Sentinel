@@ -181,14 +181,29 @@ def render_report(base: dict, tuned: dict, eval_file: str, placeholder: bool) ->
     return "\n".join(lines)
 
 
-def run(a: argparse.Namespace) -> int:
+def resolve_args(a: argparse.Namespace) -> tuple[dict, dict, str, str, Path]:
+    """CLI args + config to (eval cfg, root llm cfg, base tag, tuned tag, eval file). Shared with promote."""
     ft = ftcfg.load_ft_config(override=a.config)
     backend = ftcfg.pick_backend(ft, a.backend)
-    bc, ec_ex, ec = ftcfg.backend_cfg(ft, backend), ftcfg.export_cfg(ft, backend), dict(ft["eval"])
+    bc, ex, ec = ftcfg.backend_cfg(ft, backend), ftcfg.export_cfg(ft, backend), dict(ft["eval"])
     llm = ftcfg.load_root_config().get("llm", {})
-    base_tag = a.base or ec.get("base_model") or ec_ex["ollama_base_tag"]
-    tuned_tag = a.tuned or ec.get("tuned_model") or ec_ex["ollama_name"]
+    base_tag = a.base or ec.get("base_model") or ex["ollama_base_tag"]
+    tuned_tag = a.tuned or ec.get("tuned_model") or ex["ollama_name"]
     eval_file = Path(a.eval_file) if a.eval_file else ftcfg.resolve(bc["eval_file"])
+    return ec, llm, base_tag, tuned_tag, eval_file
+
+
+def client_for(a: argparse.Namespace, ec: dict, llm: dict):
+    base_url = a.base_url or ec.get("base_url") or llm["base_url"]
+    return make_client(base_url, llm.get("api_key", "local"), ec["timeout_s"])
+
+
+def report_name(tuned_tag: str) -> str:
+    return f"eval_report_{re.sub(r'[^A-Za-z0-9_.-]+', '_', tuned_tag)}.md"
+
+
+def run(a: argparse.Namespace) -> int:
+    ec, llm, base_tag, tuned_tag, eval_file = resolve_args(a)
     if not eval_file.is_file():
         print(f"error: {eval_file} not found", file=sys.stderr)
         return 1
@@ -197,16 +212,14 @@ def run(a: argparse.Namespace) -> int:
         examples = examples[: a.limit]
     if a.max_tokens:
         ec["max_tokens"] = a.max_tokens
-    client = make_client(
-        a.base_url or ec.get("base_url") or llm["base_url"], llm.get("api_key", "local"), ec["timeout_s"]
-    )
+    client = client_for(a, ec, llm)
     print(f"evaluating {len(examples)} example(s): base={base_tag} tuned={tuned_tag}")
     base = evaluate(client, base_tag, examples, ec)
     tuned = evaluate(client, tuned_tag, examples, ec)
     report = render_report(base, tuned, str(eval_file), any(e.get("_placeholder") for e in examples))
     out_dir = Path(a.report_dir) if a.report_dir else ftcfg.resolve(ec["report_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = Path(a.report) if a.report else out_dir / f"eval_report_{re.sub(r'[^A-Za-z0-9_.-]+', '_', tuned_tag)}.md"
+    out = Path(a.report) if a.report else out_dir / report_name(tuned_tag)
     out.write_text(report, encoding="utf-8")
     print(report.split("## Replies")[0])
     print(f"report: {out}")

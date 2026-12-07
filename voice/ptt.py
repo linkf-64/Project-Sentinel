@@ -8,6 +8,7 @@ group, so PTT is driven by:
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import socket
@@ -83,10 +84,8 @@ class PTTServer:
             self._thread.join(timeout=2)
         if self._sock:
             self._sock.close()
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(self.path)
-        except FileNotFoundError:
-            pass
 
     def _serve(self) -> None:
         while not self._stopping:
@@ -105,10 +104,8 @@ class PTTServer:
                     pass
                 except Exception:  # noqa: BLE001 - bad bytes or a failing callback must not end the thread
                     log.exception("ptt command failed")
-                    try:
+                    with contextlib.suppress(OSError):
                         conn.sendall(b"error\n")
-                    except OSError:
-                        pass
 
     def handle(self, cmd: str) -> str:
         with self._lock:
@@ -147,14 +144,11 @@ class PTTServer:
 
 
 def send(cmd: str, path: str | None = None, cfg: dict[str, Any] | None = None) -> str:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(2)
-    try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
         s.connect(path or socket_path(cfg))
         s.sendall(cmd.encode())
         return s.recv(64).decode().strip()
-    finally:
-        s.close()
 
 
 def main(argv: list[str] | None = None) -> int:

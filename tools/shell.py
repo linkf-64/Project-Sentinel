@@ -7,20 +7,12 @@ import shlex
 
 from core.config import ROOT
 
-from .base import (
-    MAX_ANALYSE,
-    BaseTool,
-    Plan,
-    ToolError,
-    is_destructive,
-    is_exploit,
-    kali_argv,
-    run_process,
-    scan_command,
-    schema,
-)
+from .base import BaseTool, Plan, ToolError, run_process, schema
+from .cmdrisk import MAX_ANALYSE, is_destructive, is_exploit
+from .cmdscan import scan_command
 from .digest import with_digest
 from .files import check_path
+from .kali_box import kali_argv
 
 _CMD_SCHEMA = {"command": {"type": "string", "description": "The shell command to run."}}
 

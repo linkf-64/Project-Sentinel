@@ -1,16 +1,28 @@
-"""Chat column widgets: message bubbles, the scrolling chat view, the input box and the window frame."""
+"""Chat column widgets: message bubbles, tool cards, the scrolling chat view, the input box and the window frame."""
 from __future__ import annotations
 
 import re
+import time
 from html import escape
 
 from PySide6.QtCore import QEasingCurve, QMimeData, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QWidget
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTextBrowser,
+    QToolButton,
+    QWidget,
+)
 
 from gui.anim import fade_in, grow_in, mix_color
 from gui.render import render_html, strip_think_stream
 from gui.style import DANGER, FAINT, MUTED, TEXT
-from gui.widgets import ToolCard, hbox, vbox
+from gui.widgets import FlowLayout, Spinner, hbox, icon, icon_pixmap, plain_tip, set_prop, vbox
 
 # Only runs longer than 200 characters get break points (every 100), so normal hashes, URLs and
 # payloads display unchanged. SelectableView strips the marks again when text is copied.
@@ -155,6 +167,150 @@ class Bubble(QFrame):
         h = int(doc.size().height()) + 4
         self.view.setFixedSize(inner_w, h)
         self.setFixedWidth(inner_w + 2 * self._px)
+
+
+def chip(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setTextFormat(Qt.PlainText)
+    lab.setObjectName("chip")
+    return lab
+
+
+class _ClickArea(QWidget):
+    clicked = Signal()
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(ev)
+
+
+class ToolCard(QFrame):
+    """One tool run in the chat: spinner and timer while it runs; exit code, time, finding chips and the
+    full output (from the activity log) when it ends. Click the header to show or hide the output."""
+
+    activity_requested = Signal()
+
+    def __init__(self, name: str, args_text: str, accent: str) -> None:
+        super().__init__()
+        self.setObjectName("toolCard")
+        self.setProperty("state", "running")
+        self.name, self.output, self._t0, self.finished = name, "", time.monotonic(), False
+        lay = vbox(self, spacing=0)
+
+        head = _ClickArea()
+        head.setObjectName("toolHead")
+        head.setCursor(Qt.PointingHandCursor)
+        head.clicked.connect(self.toggle)
+        hl = hbox(head, (12, 8, 8, 8), 10)
+        self.spinner = Spinner(accent)
+        hl.addWidget(self.spinner)
+        self.status_icon = QLabel()
+        self.status_icon.setFixedSize(16, 16)
+        self.status_icon.hide()
+        hl.addWidget(self.status_icon)
+        lab = QLabel(name)
+        lab.setTextFormat(Qt.PlainText)
+        lab.setObjectName("toolName")
+        hl.addWidget(lab)
+        self.args = QLabel(args_text)
+        self.args.setTextFormat(Qt.PlainText)  # model-chosen text: never rich text
+        self.args.setObjectName("toolArgs")
+        self.args.setToolTip(plain_tip(args_text))
+        self.args.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._args_full = args_text
+        hl.addWidget(self.args, 1)
+        self.meta = QLabel("running")
+        self.meta.setObjectName("toolMeta")
+        hl.addWidget(self.meta)
+        self.chev = QToolButton()
+        self.chev.setObjectName("chev")
+        self.chev.setIcon(icon("down", "#a0a0a8", size=16))
+        self.chev.setToolTip("Show or hide the output")
+        self.chev.clicked.connect(self.toggle)
+        hl.addWidget(self.chev)
+        lay.addWidget(head)
+
+        self.out = QPlainTextEdit()
+        self.out.setObjectName("toolOut")
+        self.out.setReadOnly(True)
+        self.out.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.out.setMaximumHeight(190)
+        self.out.hide()
+        lay.addWidget(self.out)
+
+        self.foot = QWidget()
+        self.foot.setObjectName("toolFoot")
+        fl = hbox(self.foot, (12, 8, 8, 8), 6)
+        self.chips = QWidget()
+        self.flow = FlowLayout(self.chips)
+        fl.addWidget(self.chips, 1)
+        self.copy_btn = QPushButton("Copy")
+        self.copy_btn.setObjectName("tbtn")
+        self.copy_btn.setIcon(icon("copy", "#a0a0a8", size=14))
+        self.copy_btn.clicked.connect(self._copy)
+        fl.addWidget(self.copy_btn, 0, Qt.AlignTop)
+        log_btn = QPushButton("Activity log")
+        log_btn.setObjectName("tbtn")
+        log_btn.setIcon(icon("activity", "#a0a0a8", size=14))
+        log_btn.clicked.connect(self.activity_requested.emit)
+        fl.addWidget(log_btn, 0, Qt.AlignTop)
+        self.foot.hide()
+        lay.addWidget(self.foot)
+
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._tick)
+        self._clock.start(1000)
+
+    def _tick(self) -> None:
+        self.meta.setText(f"running · {int(time.monotonic() - self._t0)} s")
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        fm = self.args.fontMetrics()
+        self.args.setText(fm.elidedText(self._args_full, Qt.ElideRight, max(20, self.args.width())))
+
+    def toggle(self) -> None:
+        if not self.finished:
+            return
+        on = not self.out.isVisible()
+        self.out.setVisible(on)
+        self.chev.setIcon(icon("up" if on else "down", "#a0a0a8", size=16))
+
+    def _copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.output)
+        self.copy_btn.setText("Copied")
+        QTimer.singleShot(1200, lambda: self.copy_btn.setText("Copy"))
+
+    def finish(self, rec: dict | None, findings: list[dict], ok_color: str) -> None:
+        """Fill the card from the activity-log record of this run."""
+        self.finished = True
+        self._clock.stop()
+        self.spinner.stop()
+        self.spinner.hide()
+        rec = rec or {}
+        code, dur = rec.get("exit_code"), rec.get("duration_s")
+        decision = str(rec.get("scope_decision") or "")
+        blocked = decision.startswith("blocked")
+        failed = blocked or (code not in (None, 0))
+        parts = []
+        if blocked:
+            parts.append(decision.replace("blocked:", "blocked: ").replace("_", " ").split(";")[0])
+        elif code is not None:
+            parts.append(f"exit {code}")
+        if isinstance(dur, (int, float)) and not blocked:
+            parts.append(f"{dur:.1f} s")
+        self.meta.setText(" · ".join(parts) or "done")
+        self.status_icon.setPixmap(icon_pixmap("warn" if failed else "check", "#ff3b4a" if failed else ok_color, 32))
+        self.status_icon.setScaledContents(True)
+        self.status_icon.show()
+        set_prop(self, "state", "failed" if failed else "done")
+        self.output = str(rec.get("output") or "")
+        self.out.setPlainText(self.output or "No output was recorded for this run.")
+        for f in findings[:6]:
+            if f.get("chip"):
+                self.flow.addWidget(chip(f["chip"]))
+        self.foot.show()
 
 
 class ChatView(QScrollArea):

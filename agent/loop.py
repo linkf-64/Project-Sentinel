@@ -6,20 +6,30 @@ import logging
 import queue
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
-from agent.prompts import load_system_prompt, quick_cfg, with_skills, with_tools
-from core.interfaces import LLM, Tool, ToolResult
+from agent.messages import (
+    INTERRUPTED,
+    SUMMARY_TAG,
+    SYSTEM_NOTE,
+    is_question,
+    is_text_result,
+    sanitize_history,
+    tool_format,
+)
+from agent.prompts import load_system_prompt, quick_cfg, with_skills
+from core.interfaces import LLM, Tool, ToolResult, TurnSettings
 from core.text import clean_text
 
 log = logging.getLogger(__name__)
 
-NUDGE = ("[system note] Summarize the tool results above for the user in two or three "
+NUDGE = (f"{SYSTEM_NOTE} Summarize the tool results above for the user in two or three "
          "spoken sentences, then suggest the next step.")
 NO_ANSWER_MSG = "I have no answer for that."
 MAX_STEPS_MSG = "I stopped because I reached the maximum number of steps."
-SUMMARY_TAG = "[Summary of the earlier conversation]"
 SUMMARY_PROMPT = (
     "Summarize this conversation between a user and the assistant Sentinel for Sentinel's own memory. "
     "Keep every fact that may matter later: targets, IP addresses, ports, findings, file names, commands "
@@ -29,7 +39,7 @@ SUMMARY_SHORTEN_PROMPT = (
     "Shorten these notes to at most 150 words. Keep every fact: targets, IP addresses, ports, names, "
     "findings, commands and results, decisions, and what the user wants next. Drop only repetition.")
 SUMMARY_MAX_CHARS = 1500
-ACT_NUDGE = ("[system note] You said that you are doing something, but you called no tool, so nothing "
+ACT_NUDGE = (f"{SYSTEM_NOTE} You said that you are doing something, but you called no tool, so nothing "
              "happened. Call the tool now. If you cannot do it, tell the user that in one sentence.")
 # A short reply whose last sentence only announces work ("Rewriting the file now.", "I'll fix it.").
 # Only work verbs count: "I'm glad I could help.", "I'll keep that in mind." and "During the scan, ..."
@@ -70,47 +80,6 @@ def is_context_overflow(e: BaseException) -> bool:
     if "prompt is too long" in msg or "input is too long" in msg:
         return True
     return "context" in msg and any(w in msg for w in ("exceed", "too long", "maximum context", "context length"))
-
-
-INTERRUPTED = "interrupted"
-_NOT_QUESTION = (SUMMARY_TAG, "Tool result for ", "[system note]")
-
-
-def _is_question(m: dict) -> bool:
-    """A real user question: not a summary, a fallback tool result or a system note."""
-    return m.get("role") == "user" and not str(m.get("content") or "").startswith(_NOT_QUESTION)
-
-
-def sanitize_history(msgs: list[dict]) -> list[dict]:
-    """Make a stored history valid for the model API: answer every assistant tool_call that has no result
-    ("interrupted"), drop tool messages that have no matching tool_call, and drop a leading fallback
-    "Tool result for" message. Returns a new list."""
-    out: list[dict] = []
-    i, n = 0, len(msgs)
-    while i < n:
-        m = msgs[i]
-        role = m.get("role")
-        if role == "tool":
-            i += 1  # orphan: no assistant tool_calls directly before it
-            continue
-        if role == "user" and not out and str(m.get("content") or "").startswith("Tool result for "):
-            i += 1
-            continue
-        out.append(m)
-        i += 1
-        if role == "assistant" and m.get("tool_calls"):
-            ids = [c.get("id") for c in m["tool_calls"]]
-            seen: set = set()
-            while i < n and msgs[i].get("role") == "tool":
-                t = msgs[i]
-                if t.get("tool_call_id") in ids and t.get("tool_call_id") not in seen:
-                    seen.add(t["tool_call_id"])
-                    out.append(t)
-                i += 1
-            for cid in ids:
-                if cid not in seen:
-                    out.append({"role": "tool", "tool_call_id": cid, "content": INTERRUPTED})
-    return out
 
 
 _POLL_S = 0.1
@@ -162,8 +131,58 @@ def _cancellable(make: Callable[[], Any], cancelled: Callable[[], bool]):
         stop.set()
 
 
-TOOL_BUDGET_NOTE = ("[system note] The tool budget for this question is used up. Do not call more tools. "
+TOOL_BUDGET_NOTE = (f"{SYSTEM_NOTE} The tool budget for this question is used up. Do not call more tools. "
                     "Answer the user now from the results above, in two or three spoken sentences.")
+CUT_NOTE = "Your message was too long for the model, so I read only the start and the end of it.\n"
+
+
+@contextmanager
+def llm_turn(llm: LLM, profile: dict[str, Any]) -> Iterator[None]:
+    """Use these per-request overrides on the LLM inside the block, then restore the previous ones.
+    An LLM without TurnSettings runs unchanged."""
+    if not isinstance(llm, TurnSettings):
+        yield
+        return
+    prev = dict(llm.turn or {})
+    llm.set_turn(profile)
+    try:
+        yield
+    finally:
+        llm.set_turn(prev)
+
+
+@dataclass
+class _Question:
+    """State of one question in Agent.run: what was spoken, and which one-time steps were used."""
+
+    on_text: Callable[[str], None]
+    cancel: threading.Event | None
+    tool_rounds: int            # tool rounds before the model must answer (0 = no limit)
+    max_steps: int
+    spoken: list[str] = field(default_factory=list)
+    rounds: int = 0             # tool rounds that ran
+    capped: bool = False        # the tool budget is used up: no more tools
+    nudged: bool = False        # NUDGE sent (tools ran, then an empty reply)
+    act_nudged: bool = False    # ACT_NUDGE sent (announced an action, called no tool)
+    shrunk: bool = False        # context overflow: history shrunk
+    cut: bool = False           # context overflow: current message cut
+
+    def cancelled(self) -> bool:
+        return self.cancel is not None and self.cancel.is_set()
+
+    def emit(self, text: str) -> None:
+        """Speak/show text to the user and keep it for the return value."""
+        self.spoken.append(text)
+        self.on_text(text)
+
+    def said(self) -> str:
+        return "".join(self.spoken)
+
+
+@dataclass
+class _Reply:
+    text: str = ""
+    calls: list[dict] = field(default_factory=list)
 
 
 class Agent:
@@ -173,7 +192,7 @@ class Agent:
         self.cfg = cfg
         self.max_steps = cfg["agent"].get("max_steps", 8)
         self.max_chars = cfg["agent"].get("max_tool_output_chars", 6000)
-        self.fallback = cfg["llm"].get("tool_calling", "auto") == "json_fallback"
+        self.wire = tool_format(cfg)  # how tool calls and results are written into the history
         self._base_prompt = with_skills(system_prompt if system_prompt is not None else load_system_prompt(cfg), cfg)
         self.tool_rounds = int(quick_cfg(cfg).get("tool_rounds") or 0)  # 0 = no limit
         # Tools: _all_tools is every loaded tool; `tools` / `schemas` are the enabled ones the model sees.
@@ -231,16 +250,14 @@ class Agent:
 
     def _update_system(self) -> None:
         """Build the system message; json_fallback adds the tool descriptions to it."""
-        sp = with_tools(self._base_prompt, self.schemas) if self.fallback and self.schemas else self._base_prompt
-        self.system = {"role": "system", "content": sp}
+        self.system = {"role": "system", "content": self.wire.system_prompt(self._base_prompt, self.schemas)}
 
     def set_turn(self, profile: dict[str, Any] | None) -> None:
         """Per-question settings from agent.effort.turn_profile: tool_rounds, max_steps, note (added to
         this question in the requests only, never stored), plus think / max_tokens for the LLM client."""
         self.turn = dict(profile or {})
-        set_llm = getattr(self.llm, "set_turn", None)
-        if set_llm:
-            set_llm(self.turn)
+        if isinstance(self.llm, TurnSettings):
+            self.llm.set_turn(self.turn)
 
     def request_messages(self) -> list[dict]:
         """The messages of the next LLM request: system prompt, history, and the per-question note."""
@@ -282,7 +299,7 @@ class Agent:
         stays valid. Returns True if it compacted."""
         if self.history_chars() <= max_chars:
             return False
-        starts = [i for i, m in enumerate(self.messages) if _is_question(m)]
+        starts = [i for i, m in enumerate(self.messages) if is_question(m)]
         if len(starts) <= keep_turns:
             return False
         cut = starts[-keep_turns]
@@ -314,11 +331,11 @@ class Agent:
         try:
             self.compact(max_chars=0, keep_turns=1)
         except Exception:  # noqa: BLE001  (a failed summary still lets the cut below run)
-            pass
+            log.debug("shrink: summary failed", exc_info=True)
         n = self.SHRINK_TOOL_CHARS
         for i, m in enumerate(self.messages):
             c = m.get("content")
-            is_result = m.get("role") == "tool" or str(c or "").startswith("Tool result for ")
+            is_result = m.get("role") == "tool" or is_text_result(c)
             if is_result and isinstance(c, str) and len(c) > n:
                 self.messages[i] = {**m, "content": c[:n] + f"\n...[cut {len(c) - n} chars to fit the context]"}
 
@@ -329,7 +346,7 @@ class Agent:
         Returns True if it cut something."""
         i = self._turn_start
         if not isinstance(i, int) or not (0 <= i < len(self.messages)) or self.messages[i].get("role") != "user":
-            i = next((k for k in range(len(self.messages) - 1, -1, -1) if _is_question(self.messages[k])), None)
+            i = next((k for k in range(len(self.messages) - 1, -1, -1) if is_question(self.messages[k])), None)
         if i is None:
             return False
         c = self.messages[i].get("content")
@@ -355,15 +372,8 @@ class Agent:
                 lines.append(f"{role}: {content[:1500]}")
         prompt = SUMMARY_SHORTEN_PROMPT if keep_all else SUMMARY_PROMPT
         req = [{"role": "system", "content": prompt}, {"role": "user", "content": "\n".join(lines)}]
-        prev = dict(getattr(self.llm, "turn", None) or {})
-        set_llm = getattr(self.llm, "set_turn", None)
-        if set_llm:
-            set_llm({"max_tokens": 400, "think": False})
-        try:
+        with llm_turn(self.llm, {"max_tokens": 400, "think": False}):
             text = "".join(d.get("content", "") for d in self.llm.chat(req, None, True))
-        finally:
-            if set_llm:
-                set_llm(prev)
         return " ".join(text.split()).strip()
 
     def _execute(self, call: dict) -> str:
@@ -395,131 +405,132 @@ class Agent:
     # ------------------------------------------------------------ run
     def run(self, user_text: str, on_text: Callable[[str], None],
             cancel: threading.Event | None = None) -> str:
-        cancelled = lambda: cancel is not None and cancel.is_set()  # noqa: E731
+        """Answer one question: stream the reply to on_text, run the tool calls, repeat up to max_steps.
+        Returns everything that was said."""
+        q = _Question(on_text, cancel,
+                      tool_rounds=int(self.turn.get("tool_rounds", self.tool_rounds) or 0),
+                      max_steps=int(self.turn.get("max_steps", self.max_steps) or self.max_steps))
         self._turn_start = len(self.messages)
         self.cut_current = False
         self.messages.append({"role": "user", "content": user_text})
-        spoken: list[str] = []
         self._summaries = []
-        ran_tools = nudged = capped = act_nudged = shrunk = cut = False
-        rounds = 0
-        tool_rounds = int(self.turn.get("tool_rounds", self.tool_rounds) or 0)
-        max_steps = int(self.turn.get("max_steps", self.max_steps) or self.max_steps)
 
-        for _ in range(max_steps):
-            if cancelled():
-                return "".join(spoken)
-            text, calls = "", []
-            if tool_rounds and rounds >= tool_rounds and not capped:
-                capped = True  # "quick answers" skill: stop the tool loop, make the model answer
+        for _ in range(q.max_steps):
+            if q.cancelled():
+                return q.said()
+            if q.tool_rounds and q.rounds >= q.tool_rounds and not q.capped:
+                q.capped = True  # "quick answers" skill: stop the tool loop, make the model answer
                 self.messages.append({"role": "user", "content": TOOL_BUDGET_NOTE})
-            # json_fallback: the client sends no schemas to the server, but needs them to parse text calls
-            tools = None if capped else (self.schemas or None)
-            try:
-                payload = self.request_messages()
-                stream = _cancellable(lambda p=payload, t=tools: self.llm.chat(p, t, True), cancelled)
-                for delta in stream:
-                    if cancelled():
-                        stream.close()
-                        break
-                    if delta.get("content"):
-                        text += delta["content"]
-                        spoken.append(delta["content"])
-                        on_text(delta["content"])
-                    if delta.get("tool_calls"):
-                        if not calls and text.strip() and not text.endswith("\n"):
-                            # End the pre-tool sentence now, so TTS speaks it while the tool runs
-                            # (the splitter otherwise waits for the next character after ".").
-                            spoken.append("\n")
-                            on_text("\n")
-                        calls.extend(delta["tool_calls"])
-                if cancelled():  # stopped during the stream, or while the model was still loading (no delta yet)
-                    if text:
-                        self.messages.append({"role": "assistant", "content": text})
-                    return "".join(spoken)
-            except Exception as e:
-                # The request no longer fits the model's context: shorten the history once and retry.
-                # If the history is already small, the current message itself is too long: cut it once.
-                if text or calls or not is_context_overflow(e):
-                    if text.strip():  # the user saw this text: keep it, marked, so the model knows it said it
-                        self.messages.append({"role": "assistant", "content": f"{text} [interrupted]"})
-                    raise
-                if not shrunk:
-                    shrunk = True
-                    self.shrink()
-                    continue
-                if not cut and self._cut_current():
-                    cut = True
-                    note = "Your message was too long for the model, so I read only the start and the end of it.\n"
-                    spoken.append(note)
-                    on_text(note)
-                    continue
-                raise
-
-            if calls and capped:
-                calls = []  # the model asked for a tool after the budget: ignore it (json_fallback text calls)
-            if not calls:
-                if text.strip():
-                    self.messages.append({"role": "assistant", "content": text})
-                    if self.schemas and not capped and not act_nudged and announces_action(text):
-                        # "Rewriting the file now." with no tool call: nothing ran. Ask once for the call.
-                        act_nudged = True
-                        self.messages.append({"role": "user", "content": ACT_NUDGE})
-                        spoken.append("\n")
-                        on_text("\n")
-                        continue
-                    return "".join(spoken)
-                if ran_tools and not nudged and not capped:
-                    nudged = True
-                    self.messages.append({"role": "user", "content": NUDGE})
-                    continue
-                if ran_tools:
-                    text = ("Here is what I found. " + " ".join(self._summaries)) if self._summaries else \
-                        "The tools finished, but I have no summary to read out."
-                else:
-                    text = NO_ANSWER_MSG
-                self.messages.append({"role": "assistant", "content": text})
-                spoken.append(text)
-                on_text(text)
-                return "".join(spoken)
-            ran_tools = True
-            rounds += 1
-
-            self._append_calls(text, calls)
-            answered = 0
-            try:
-                for i, call in enumerate(calls):
-                    if cancelled():
-                        for rest in calls[i:]:
-                            self._append_result(rest, "cancelled by user")
-                        answered = len(calls)
-                        return "".join(spoken)
-                    self._append_result(call, self._execute(call))
-                    answered = i + 1
-            finally:
-                # KeyboardInterrupt / SystemExit inside a tool: every call still gets an answer
-                for rest in calls[answered:]:
-                    self._append_result(rest, INTERRUPTED)
+            reply = self._stream(q)
+            if reply is None:
+                continue  # the request was shortened to fit the context: ask again
+            if q.cancelled():  # stopped during the stream, or while the model was still loading (no delta yet)
+                if reply.text:
+                    self.messages.append({"role": "assistant", "content": reply.text})
+                return q.said()
+            if reply.calls and q.capped:
+                reply.calls = []  # the model asked for a tool after the budget: ignore it (json_fallback text calls)
+            if not reply.calls:
+                if self._finish(q, reply.text):
+                    return q.said()
+                continue
+            q.rounds += 1
+            if not self._run_calls(q, reply):
+                return q.said()
 
         self.messages.append({"role": "assistant", "content": MAX_STEPS_MSG})
-        spoken.append(MAX_STEPS_MSG)
-        on_text(MAX_STEPS_MSG)
-        return "".join(spoken)
+        q.emit(MAX_STEPS_MSG)
+        return q.said()
 
-    def _append_calls(self, text: str, calls: list[dict]) -> None:
-        if self.fallback:
-            body = "\n".join(json.dumps({"tool": c["name"], "arguments": c["arguments"]}) for c in calls)
-            self.messages.append({"role": "assistant", "content": (text + "\n" + body).strip()})
-            return
-        self.messages.append({
-            "role": "assistant", "content": text or None,
-            "tool_calls": [{"id": c["id"], "type": "function",
-                            "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
-                           for c in calls]})
+    def _stream(self, q: _Question) -> _Reply | None:
+        """One LLM request, streamed to the user. None: the request did not fit the model's context and
+        was shortened (see _recover_overflow); the caller asks again."""
+        reply = _Reply()
+        # json_fallback: the client sends no schemas to the server, but needs them to parse text calls
+        tools = None if q.capped else (self.schemas or None)
+        try:
+            payload = self.request_messages()
+            stream = _cancellable(lambda: self.llm.chat(payload, tools, True), q.cancelled)
+            for delta in stream:
+                if q.cancelled():
+                    stream.close()
+                    break
+                if delta.get("content"):
+                    reply.text += delta["content"]
+                    q.emit(delta["content"])
+                if delta.get("tool_calls"):
+                    if not reply.calls and reply.text.strip() and not reply.text.endswith("\n"):
+                        # End the pre-tool sentence now, so TTS speaks it while the tool runs
+                        # (the splitter otherwise waits for the next character after ".").
+                        q.emit("\n")
+                    reply.calls.extend(delta["tool_calls"])
+        except Exception as e:
+            if reply.text or reply.calls or not is_context_overflow(e):
+                if reply.text.strip():  # the user saw this text: keep it, marked, so the model knows it said it
+                    self.messages.append({"role": "assistant", "content": f"{reply.text} [interrupted]"})
+                raise
+            if self._recover_overflow(q):
+                return None
+            raise
+        return reply
+
+    def _recover_overflow(self, q: _Question) -> bool:
+        """The request no longer fits the model's context: shorten the history once. If that was done
+        already, the current message itself is too long: cut it once. False when nothing is left to try."""
+        if not q.shrunk:
+            q.shrunk = True
+            self.shrink()
+            return True
+        if not q.cut and self._cut_current():
+            q.cut = True
+            q.emit(CUT_NOTE)
+            return True
+        return False
+
+    def _finish(self, q: _Question, text: str) -> bool:
+        """The model called no tool. Store its answer, or send one nudge (system note) and return False
+        so the loop asks again; with nothing to say, speak a fallback answer. True: the question is answered."""
+        if text.strip():
+            self.messages.append({"role": "assistant", "content": text})
+            if self.schemas and not q.capped and not q.act_nudged and announces_action(text):
+                # "Rewriting the file now." with no tool call: nothing ran. Ask once for the call.
+                q.act_nudged = True
+                self.messages.append({"role": "user", "content": ACT_NUDGE})
+                q.emit("\n")
+                return False
+            return True
+        if q.rounds and not q.nudged and not q.capped:
+            q.nudged = True
+            self.messages.append({"role": "user", "content": NUDGE})
+            return False
+        if q.rounds:
+            text = ("Here is what I found. " + " ".join(self._summaries)) if self._summaries else \
+                "The tools finished, but I have no summary to read out."
+        else:
+            text = NO_ANSWER_MSG
+        self.messages.append({"role": "assistant", "content": text})
+        q.emit(text)
+        return True
+
+    def _run_calls(self, q: _Question, reply: _Reply) -> bool:
+        """Store the calls and run them in order; every call gets a result message. False: cancelled."""
+        calls = reply.calls
+        self.messages.append(self.wire.calls_message(reply.text, calls))
+        answered = 0
+        try:
+            for i, call in enumerate(calls):
+                if q.cancelled():
+                    for rest in calls[i:]:
+                        self._append_result(rest, "cancelled by user")
+                    answered = len(calls)
+                    return False
+                self._append_result(call, self._execute(call))
+                answered = i + 1
+        finally:
+            # KeyboardInterrupt / SystemExit inside a tool: every call still gets an answer
+            for rest in calls[answered:]:
+                self._append_result(rest, INTERRUPTED)
+        return True
 
     def _append_result(self, call: dict, content: str) -> None:
-        content = clean_text(content)
-        if self.fallback:
-            self.messages.append({"role": "user", "content": f"Tool result for {call['name']}:\n{content}"})
-        else:
-            self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+        self.messages.append(self.wire.result_message(call, clean_text(content)))

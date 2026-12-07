@@ -23,10 +23,9 @@ import argparse
 import json
 import re
 import sys
-from pathlib import Path
 
 from finetune import cfg as ftcfg
-from finetune.eval import evaluate, make_client, render_report
+from finetune.eval import client_for, evaluate, render_report, report_name, resolve_args
 from finetune.schema import read_jsonl
 
 F1_TOLERANCE = 0.02
@@ -81,14 +80,8 @@ def set_llm_model(text: str, value: str) -> str:
 
 
 def run(a: argparse.Namespace) -> int:
-    ft = ftcfg.load_ft_config(override=a.config)
-    backend = ftcfg.pick_backend(ft, a.backend)
-    bc, ex, ec = ftcfg.backend_cfg(ft, backend), ftcfg.export_cfg(ft, backend), dict(ft["eval"])
+    ec, llm, base_tag, tuned_tag, eval_file = resolve_args(a)
     root_cfg_path = ftcfg.ROOT / "config.yaml"
-    llm = ftcfg.load_root_config().get("llm", {})
-    base_tag = a.base or ec.get("base_model") or ex["ollama_base_tag"]
-    tuned_tag = a.tuned or ec.get("tuned_model") or ex["ollama_name"]
-    eval_file = Path(a.eval_file) if a.eval_file else ftcfg.resolve(bc["eval_file"])
     if not eval_file.is_file():
         print(f"error: {eval_file} not found", file=sys.stderr)
         return 1
@@ -97,14 +90,13 @@ def run(a: argparse.Namespace) -> int:
         print("error: the eval file holds placeholder data; refusing to change llm.model", file=sys.stderr)
         return 1
 
-    client = make_client(a.base_url or ec.get("base_url") or llm["base_url"], llm.get("api_key", "local"),
-                         ec["timeout_s"])
+    client = client_for(a, ec, llm)
     print(f"evaluating {len(examples)} example(s): base={base_tag} tuned={tuned_tag}")
     base = evaluate(client, base_tag, examples, ec)
     tuned = evaluate(client, tuned_tag, examples, ec)
     out_dir = ftcfg.resolve(ec["report_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    report = out_dir / f"eval_report_{re.sub(r'[^A-Za-z0-9_.-]+', '_', tuned_tag)}.md"
+    report = out_dir / report_name(tuned_tag)
     report.write_text(render_report(base, tuned, str(eval_file), False), encoding="utf-8")
     print(f"report: {report}")
 

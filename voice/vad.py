@@ -10,6 +10,7 @@ import numpy as np
 from .audio_in import SR, RingBuffer
 
 FRAME = 512  # 32 ms at 16 kHz
+FRAME_MS = FRAME * 1000 // SR
 CTX = 64
 
 
@@ -60,14 +61,13 @@ class Endpointer:
         v = cfg["voice"]["vad"]
         self.threshold = float(v.get("threshold", 0.5))
         self.neg_threshold = max(self.threshold - 0.15, 0.01)
-        self.end_frames = int(v.get("end_silence_ms", 700) / 32)
+        self.end_frames = int(v.get("end_silence_ms", 700) / FRAME_MS)
         self.max_frames = int(v.get("max_utterance_s", 30) * SR / FRAME)
-        self.min_speech_frames = int(v.get("min_speech_ms", 160) / 32)
+        self.min_speech_frames = int(v.get("min_speech_ms", 160) / FRAME_MS)
         self.start_frames = start_frames
-        self.keep_frames = int(trailing_keep_ms / 32)
+        self.keep_frames = int(trailing_keep_ms / FRAME_MS)
         self.vad = SileroVAD()
-        self.preroll = RingBuffer((preroll_ms + start_frames * 32) / 1000)
-        self._rem = np.zeros(0, np.float32)
+        self.preroll = RingBuffer((preroll_ms + start_frames * FRAME_MS) / 1000)
         self.reset()
 
     def reset(self) -> None:

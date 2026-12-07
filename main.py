@@ -16,7 +16,7 @@ from collections.abc import Callable
 from rich.console import Console
 from rich.panel import Panel
 
-from agent.effort import apply_effort
+from agent.effort import LEVELS, apply_effort
 from agent.prompts import MODES
 from agent.session import Session, mode_tools
 from core.config import load_config
@@ -108,9 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--speak", action="store_true", help="with --text: speak replies")
     ap.add_argument("--model", help="override llm.model")
     ap.add_argument("--mode", choices=MODES, help="override agent.mode (regular | kali)")
-    ap.add_argument(
-        "--effort", choices=["auto", "low", "medium", "high"], help="effort level (default: agent.effort.default)"
-    )
+    ap.add_argument("--effort", choices=LEVELS, help="effort level (default: agent.effort.default)")
     ap.add_argument("--session", help="resume a session id")
     ap.add_argument("--config", help="path to config.yaml")
     ap.add_argument("--list-tools", action="store_true", help="print the tools of the mode (with plugins) and exit")
