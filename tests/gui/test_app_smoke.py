@@ -275,6 +275,20 @@ def test_delete_chat_button_asks_first(app, win, monkeypatch):
     assert all(win.sessions.item(i).data(Qt.UserRole) != sid for i in range(win.sessions.count()))
 
 
+def test_deleting_the_open_chat_clears_the_kali_panel(app, win, monkeypatch):
+    """Deleting the open chat resets the view the same way as a new chat: no findings or tool runs stay."""
+    sid = win.engine.session_id
+    win.engine.history.append(sid, {"role": "user", "content": "scan it"})
+    win.refresh_sessions()
+    win.kali_panel.findings = [{"stale": True}]
+    win._runs.append({"name": "nmap_scan"})
+    item = next(win.sessions.item(i) for i in range(win.sessions.count())
+                if win.sessions.item(i).data(Qt.UserRole) == sid)
+    monkeypatch.setattr(win, "confirm_delete", lambda title: True)
+    win.delete_item(item)
+    assert win.kali_panel.findings == [] and win._runs == []
+
+
 def test_kali_mode_starts_kali_box(app, win, monkeypatch):
     calls = []
 

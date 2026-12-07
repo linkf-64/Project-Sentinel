@@ -208,7 +208,7 @@ class KaliArgv(RemoteArgv):
 
 
 def kali_argv(cfg: dict, shell_cmd: str) -> KaliArgv:
-    b = _kcfg(cfg).get("backend", "docker")  # exact value, as before (backend() lower-cases; this does not)
+    b = backend(cfg)
     if b == "local":  # Sentinel itself runs on Kali: no container, no SSH
         return KaliArgv([], False, shell_cmd)
     if b == "vm":

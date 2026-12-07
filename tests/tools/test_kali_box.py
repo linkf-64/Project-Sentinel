@@ -182,6 +182,15 @@ def test_kali_argv_vm_uses_ssh_and_kill_over_ssh(vmcfg, monkeypatch):
     assert issued[0][0] == "ssh" and a.pidfile in issued[0][-1] and "kill -TERM" in issued[0][-1]
 
 
+def test_kali_argv_backend_name_is_case_insensitive(vmcfg, monkeypatch):
+    """kali_argv must pick the same backend as ensure_kali: "VM" is the VM, not the docker container."""
+    monkeypatch.setattr(kali_box, "vm_ip", lambda cfg, fresh=False: "192.168.122.50")
+    vmcfg["tools"]["kali"]["backend"] = "VM"
+    assert kali_box.backend(vmcfg) == "vm"
+    a = kali_box.kali_argv(vmcfg, "id")
+    assert a[0] == "ssh" and a.over_ssh
+
+
 def test_kali_mode_opens_vm_window(vmcfg, monkeypatch):
     monkeypatch.setattr(kali_box, "_run", FakeVM())
     monkeypatch.setattr(kali_box.time, "sleep", lambda s: None)

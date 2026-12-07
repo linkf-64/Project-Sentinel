@@ -484,8 +484,7 @@ class SessionsMixin:
             return
         self.gui_state.forget(sids)
         if was_open:
-            self.chat.clear()
-            self._assistant = None
+            self._clear_chat_view()
             self.show_welcome(True)
             self.notify("Chat deleted." if len(sids) == 1 else f"{len(sids)} chats deleted.")
         self.refresh_sessions()
