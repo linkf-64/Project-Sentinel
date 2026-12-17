@@ -221,7 +221,7 @@ class ToolsPopup(QFrame):
         for e in shown:
             if e["group"] != group:
                 group = e["group"]
-                g = QLabel(group.upper())
+                g = QLabel(group)
                 g.setObjectName("sessGroup")
                 g.setContentsMargins(8, 12, 0, 4)
                 self.blay.addWidget(g)

@@ -155,7 +155,7 @@ class KaliPanel(QFrame):
         outer = vbox(self, (16, 14, 16, 14), 10)
 
         row = QHBoxLayout()
-        h = QLabel("SCOPE")
+        h = QLabel("Scope")
         h.setObjectName("panelHead")
         row.addWidget(h)
         row.addStretch(1)
@@ -179,7 +179,7 @@ class KaliPanel(QFrame):
         outer.addLayout(self.runs)
 
         row = QHBoxLayout()
-        h = QLabel("FINDINGS")
+        h = QLabel("Findings")
         h.setObjectName("panelHead")
         row.addWidget(h)
         row.addStretch(1)

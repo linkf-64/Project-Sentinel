@@ -176,19 +176,19 @@ QPushButton#seg {{ background: transparent; border: none; border-radius: 15px; p
 QPushButton#seg:hover {{ color: {TEXT}; }}
 QPushButton#seg:checked {{ background: {SURFACE2}; color: {TEXT}; }}
 QPushButton#seg:disabled {{ color: {FAINT}; }}
-QFrame#composer {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 18px; }}
+QFrame#composer {{ background: {SURFACE}; border: 1px solid {BORDER2}; border-radius: 12px; }}
 QFrame#composer[focus="true"] {{ border-color: {GLOW}; }}
 QFrame#composer QPlainTextEdit {{ background: transparent; border: none; padding: 8px 0; font-size: 11pt; }}
-QPushButton#send {{ background: {GLOW}; border: none; border-radius: 12px; padding: 0; }}
-QPushButton#send:hover {{ background: {GLOW}; }}
+QPushButton#send {{ background: {GLOW}; border: none; border-radius: 7px; padding: 0; }}
+QPushButton#send:hover {{ background: {GLOW}; border: 2px solid {BORDER2}; }}
 QPushButton#send:disabled {{ background: {SURFACE2}; }}
-QPushButton#stop {{ background: transparent; border: 1px solid {GLOW}; border-radius: 12px; padding: 0; }}
+QPushButton#stop {{ background: transparent; border: 1px solid {GLOW}; border-radius: 7px; padding: 0; }}
 QPushButton#stop:hover {{ background: {SURFACE2}; }}
-QPushButton#mic {{ background: transparent; border: 1px solid transparent; border-radius: 12px; padding: 0; }}
+QPushButton#mic {{ background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; }}
 QPushButton#mic:hover {{ background: {SURFACE2}; border-color: {BORDER}; }}
 QPushButton#mic[on="true"], QPushButton#mic:pressed {{ background: {SURFACE2}; border-color: {GLOW}; }}
 QLabel#hint {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
-QPushButton#suggest {{ background: transparent; border: 1px solid {BORDER2}; border-radius: 17px; padding: 8px 16px; }}
+QPushButton#suggest {{ background: transparent; border: 1px solid {BORDER2}; border-radius: 7px; padding: 8px 16px; }}
 QPushButton#suggest:hover {{ background: {SURFACE}; border-color: {GLOW}; }}
 QLabel#welcomeSub {{ color: {MUTED}; background: transparent; }}
 QWidget#sessRow, QWidget#sessRow QLabel {{ background: transparent; }}
@@ -214,7 +214,7 @@ QPushButton#tbtn {{ background: transparent; border: 1px solid transparent; bord
 QPushButton#tbtn:hover {{ color: {TEXT}; background: {SURFACE2}; border-color: {BORDER}; }}
 QFrame#kaliPanel {{ background: {SURFACE}; border-left: 1px solid {BORDER}; }}
 QFrame#kaliPanel QLabel {{ background: transparent; }}
-QLabel#panelHead {{ font-weight: 700; font-size: 9.5pt; letter-spacing: 1px; }}
+QLabel#panelHead {{ font-weight: 700; font-size: 9.5pt; }}
 QLabel#panelMuted {{ color: {MUTED}; font-size: 9pt; }}
 QLabel#pickSub {{ color: {MUTED}; font-size: 12pt; background: transparent; }}
 QLabel#pickHint, QLabel#pickKey {{ color: {MUTED}; font-size: 9pt; background: transparent; }}
@@ -224,11 +224,11 @@ QLabel#pickTags {{ color: {TEXT}; font-size: 9pt; background: transparent; }}
 QListWidget#sessions::item, QListWidget#sessions::item:hover, QListWidget#sessions::item:selected {{
   background: transparent; border: none; margin: 0; padding: 0; }}
 QLabel#sessGroup {{ color: {MUTED}; font-size: 8.5pt; font-weight: 600; background: transparent; }}
-QPushButton#newChat {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 10px; padding: 8px 12px;
+QPushButton#newChat {{ background: {BG}; border: 1px solid {BORDER2}; border-radius: 7px; padding: 8px 12px;
   text-align: left; font-weight: 500; }}
 QPushButton#newChat:hover {{ background: {SURFACE2}; border-color: {GLOW}; }}
 QPushButton#newChat:disabled {{ color: {FAINT}; background: {BG}; border-color: {BORDER}; }}
-QLineEdit#chatSearch {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 10px; padding: 5px 4px; }}
+QLineEdit#chatSearch {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 7px; padding: 5px 4px; }}
 QLineEdit#chatSearch:focus {{ border-color: {GLOW}; }}
 QLabel#sessTitle {{ color: #c8c8ce; font-size: 10pt; background: transparent; }}
 QFrame#sessPill[sel="true"] QLabel#sessTitle {{ color: {TEXT}; }}

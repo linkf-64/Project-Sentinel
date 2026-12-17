@@ -429,9 +429,9 @@ Sentinel writes each tool action to `logs/audit.jsonl`. The viewer shows this lo
 
 All settings are in `config.yaml`. You do not change code.
 
-- **Other Ollama model:** change `llm.model`.
-- **Other server** (llama-server, vLLM, a server on another computer, or a cloud endpoint): change `llm.base_url` and `llm.model`. The server must support the OpenAI `/v1/chat/completions` API.
-- **API key:** set `llm.api_key_env` to the name of an environment variable. Put the key in that variable. Do not put keys in `config.yaml`.
+- To use a different Ollama model, change `llm.model`.
+- To use a different server (llama-server, vLLM, a server on another computer, or a cloud endpoint), change `llm.base_url` and `llm.model`. The server must support the OpenAI `/v1/chat/completions` API.
+- To use an API key, set `llm.api_key_env` to the name of an environment variable. Put the key in that variable. Do not put keys in `config.yaml`.
 
 ## Project layout
 
