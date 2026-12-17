@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from agent.effort import LABELS as EFFORT_LABELS
-from gui.anim import HoverLift, Pulse
+from gui.anim import Pulse
 from gui.chat import CenteredHeader, ChatView, InputBox, Shell
 from gui.dialogs import ActivityDialog, NotesDialog, ScopeDialog
 from gui.kali_panel import KaliPanel
@@ -135,7 +135,7 @@ class BuildMixin:
         self.side_btn.setObjectName("iconBtn")
         self.side_btn.setCheckable(True)
         self.side_btn.setIconSize(QSize(20, 20))
-        self.side_btn.setToolTip("Show the chat list and keep it open (Ctrl+K searches it)")
+        self.side_btn.setToolTip("Pin the chat list. Press Ctrl+K to search chats.")
         ll.addWidget(self.side_btn)
         self.brand_box = self._brand_box()
         ll.addWidget(self.brand_box)
@@ -260,7 +260,7 @@ class BuildMixin:
         chips.addStretch(1)
         wl.addLayout(chips)
         wl.addSpacing(12)
-        fine = QLabel("Risky actions always ask you before they run.")
+        fine = QLabel("Sentinel asks you before it runs a risky action.")
         fine.setObjectName("hint")
         fine.setAlignment(Qt.AlignHCenter)
         wl.addWidget(fine)
@@ -296,8 +296,9 @@ class BuildMixin:
         self.input = InputBox()
         self.input.focus_changed.connect(lambda on: set_prop(self.composer, "focus", on))
         row.addWidget(self.input, 1)
-        self.mic_btn = _composer_button("mic", 20, "Click to switch voice mode on or off. When voice mode is on, "
-                                                   "hold Mic (or Ctrl+Alt+Space) while you talk, then release.")
+        self.mic_btn = _composer_button("mic", 20, "Click to turn voice mode on or off.\n"
+                                                   "With voice mode on, hold Mic or Ctrl+Alt+Space to talk. "
+                                                   "Release to send.")
         self.send_btn = _composer_button("send", 20, "Send (Enter)")
         self.stop_btn = _composer_button("stop", 16, "Kill switch: stops the reply, the running tool and speech")
         for b in (self.mic_btn, self.send_btn, self.stop_btn):
@@ -322,7 +323,7 @@ class BuildMixin:
         edge.setObjectName("edge")
         edge.setAttribute(Qt.WA_StyledBackground, True)
         edge.setFixedWidth(4)
-        edge.setToolTip("Move the mouse to the left edge to see your chats")
+        edge.setToolTip("Move the pointer here to show chats")
         shell.edge = edge
         side = QWidget(shell)
         side.setObjectName("sidebar")
@@ -338,7 +339,7 @@ class BuildMixin:
         self.collapse_btn = QToolButton()
         self.collapse_btn.setObjectName("iconBtn")
         self.collapse_btn.setIconSize(QSize(18, 18))
-        self.collapse_btn.setToolTip("Collapse the chat list to a narrow strip")
+        self.collapse_btn.setToolTip("Collapse the chat list")
         head.addWidget(self.collapse_btn)
         sl.addLayout(head)
         self.search = QLineEdit()
@@ -406,8 +407,6 @@ class BuildMixin:
             sb.addWidget(w)
         sb.hide()  # the robot and the status next to it replace the status bar (labels stay for the log/tests)
         self._mic_pulse = Pulse(self.mic_btn, lo=0.55, hi=1.0, dur=800)
-        self._lift_send = HoverLift(self.send_btn)        # soft glow on hover
-        self._lift_new = HoverLift(self.new_btn)
 
     def _wire(self) -> None:
         b = self.bridge

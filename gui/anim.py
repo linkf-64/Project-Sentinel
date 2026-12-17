@@ -11,8 +11,6 @@ from __future__ import annotations
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
-    QEvent,
-    QObject,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QRect,
@@ -20,7 +18,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
 )
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 _MAX_H = 16777215  # Qt's QWIDGETSIZE_MAX
 
@@ -184,51 +182,3 @@ class Pulse:
             self.eff.setOpacity(1.0)
         except RuntimeError:
             pass
-
-
-class HoverLift(QObject):
-    """Give a widget a soft accent glow on hover -- a subtle 'lift' that reads well on flat,
-    dark UI where a drop shadow would be invisible. Installed as an event filter on the widget;
-    the glow (a coloured drop shadow) eases in on enter and out on leave.
-    """
-
-    def __init__(self, widget: QWidget, blur: int = 22, strength: int = 140, dur: int = 160) -> None:
-        super().__init__(widget)
-        self.widget = widget
-        self.base = QColor("#ffffff")
-        self.blur = blur
-        self.strength = strength
-        self.dur = dur
-        self.eff = QGraphicsDropShadowEffect(widget)
-        self.eff.setOffset(0, 0)
-        self.eff.setBlurRadius(0)
-        start = QColor(self.base)
-        start.setAlpha(0)
-        self.eff.setColor(start)
-        widget.setGraphicsEffect(self.eff)
-        widget.installEventFilter(self)
-
-    def _animate(self, to_blur: float, to_alpha: int) -> None:
-        grp = QParallelAnimationGroup(self.widget)
-        a_blur = QPropertyAnimation(self.eff, b"blurRadius")
-        a_blur.setDuration(self.dur)
-        a_blur.setEndValue(to_blur)
-        a_blur.setEasingCurve(QEasingCurve.OutCubic)
-        a_col = QPropertyAnimation(self.eff, b"color")
-        a_col.setDuration(self.dur)
-        target = QColor(self.base)
-        target.setAlpha(to_alpha)
-        a_col.setEndValue(target)
-        a_col.setEasingCurve(QEasingCurve.OutCubic)
-        grp.addAnimation(a_blur)
-        grp.addAnimation(a_col)
-        _keep(self.widget, grp)
-        grp.start()
-
-    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
-        t = ev.type()
-        if t == QEvent.Enter and self.widget.isEnabled():
-            self._animate(self.blur, self.strength)
-        elif t == QEvent.Leave:
-            self._animate(0, 0)
-        return False
