@@ -13,7 +13,7 @@ Claude does not get access to your Runpod account. You start and terminate the p
 Open a terminal and run:
 
 ```sh
-cd ~/Desktop/Sentinel
+cd ~/"Desktop/Projects/Project Sentinel/Sentinel"
 ~/.local/share/zed/external_agents/registry/claude-acp/v_0.109.1_111a86c09146e1c0_d6117a385ab98893/claude
 ```
 
@@ -23,7 +23,7 @@ Then copy everything in the box below and paste it into Claude.
 
 ```
 You are helping me train the Sentinel model on a rented Runpod GPU.
-The project is in this folder: ~/Desktop/Sentinel
+The project is in this folder: ~/Desktop/Projects/Project Sentinel/Sentinel
 
 Budget and access:
 - I have 10 USD of Runpod credit, with auto-pay off. Keep the total under 10 USD.
@@ -37,7 +37,7 @@ Context you need:
   tool result -> short spoken summary). finetune/data/final/MANIFEST.md lists all sources.
 - Checked with the real 9B tokenizer: 701 training samples, 124,323 trainable
   tokens, only 2 rows over the 4096-token limit.
-- The upload archive already exists: ~/Desktop/Sentinel/sentinel-train.tgz
+- The upload archive already exists: ~/Desktop/Projects/Project Sentinel/Sentinel/sentinel-train.tgz
   (code + config + data, about 460 KB).
 - The cloud steps are in finetune/cloud/README.md and START-TRAINING.md.
 - Base model: huihui-ai/Huihui-Qwen3.5-9B-abliterated (Apache-2.0).
@@ -67,7 +67,7 @@ Do these steps with me:
    has about 48 GB (49140 MiB or near). If not, tell me to terminate the pod.
 
 3. Upload the archive over scp:
-   scp -P <port> -i ~/.ssh/id_ed25519 ~/Desktop/Sentinel/sentinel-train.tgz <user>@<host>:/workspace/
+   scp -P <port> -i ~/.ssh/id_ed25519 ~/"Desktop/Projects/Project Sentinel/Sentinel"/sentinel-train.tgz <user>@<host>:/workspace/
 
 4. Over SSH on the pod: extract it, check the row counts, then start the training
    inside tmux or nohup, so it continues if the SSH connection drops.
@@ -82,9 +82,9 @@ Do these steps with me:
    unless I say so.
 
 5. When it finishes, download the result to my laptop:
-   mkdir -p ~/Desktop/Sentinel/finetune/outputs/cuda
+   mkdir -p ~/"Desktop/Projects/Project Sentinel/Sentinel"/finetune/outputs/cuda
    scp -P <port> -i ~/.ssh/id_ed25519 -r <user>@<host>:/workspace/finetune/outputs/cuda/gguf \
-       ~/Desktop/Sentinel/finetune/outputs/cuda/
+       ~/"Desktop/Projects/Project Sentinel/Sentinel"/finetune/outputs/cuda/
 
 6. Confirm the GGUF file is on my laptop and is not empty (about 5-6 GB).
 
@@ -92,7 +92,7 @@ Do these steps with me:
    so the charges stop. Do not let me skip this. Tell me the cost so far.
 
 8. On my laptop, create the Ollama model and compare it with the base model:
-     cd ~/Desktop/Sentinel
+     cd ~/"Desktop/Projects/Project Sentinel/Sentinel"
      uv sync --group finetune
      ollama create sentinel-ft -f finetune/outputs/cuda/gguf/Modelfile
      uv run python -m finetune.promote --backend cuda
